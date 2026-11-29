@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   connectBlocks,
   createSimulationModel,
+  createSchematic,
   deleteBlock,
   deleteWire,
   moveBlock,
@@ -24,6 +25,7 @@ import { ConnectionInspector } from "./connection-inspector";
 import { SimulationFrame } from "./simulation-frame";
 import { SimulationGrid } from "./simulation-grid";
 import { SimulationModeControl } from "./simulation-mode-control";
+import type { RunFeedback } from "./simulation-mode-control";
 
 type BlockUndoAction =
   | { type: "remove"; blockId: string }
@@ -38,6 +40,8 @@ export function SimulationDemo() {
   const [state, setState] = useState(SimulationState.Edit);
   const [model, setModel] = useState(createSimulationModel);
   const modelRef = useRef(model);
+  const runRequestInFlight = useRef(false);
+  const [runFeedback, setRunFeedback] = useState<RunFeedback | null>(null);
   const blockUndoStack = useRef<BlockUndoAction[]>([]);
   const [pendingSourceId, setPendingSourceId] = useState<string | null>(null);
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
@@ -266,6 +270,63 @@ export function SimulationDemo() {
     setSelectedWireId(null);
   }
 
+  async function handleModeChange(nextState: SimulationState) {
+    setState(nextState);
+    setPendingSourceId(null);
+    setMovingBlockId(null);
+    if (nextState !== SimulationState.Running || runRequestInFlight.current) {
+      return;
+    }
+
+    runRequestInFlight.current = true;
+    setRunFeedback({ status: "submitting", message: "Submitting schematic…" });
+
+    try {
+      const response = await fetch("/api/v1/runs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ schematic: createSchematic(modelRef.current) }),
+      });
+
+      const result: unknown = await response.json().catch(() => undefined);
+      if (!response.ok) {
+        const message =
+          typeof result === "object" &&
+          result !== null &&
+          "error" in result &&
+          typeof result.error === "string"
+            ? result.error
+            : `Run request failed with status ${response.status}.`;
+        throw new Error(message);
+      }
+
+      if (
+        typeof result !== "object" ||
+        result === null ||
+        !("status" in result) ||
+        result.status !== "completed" ||
+        !("output" in result) ||
+        typeof result.output !== "string"
+      ) {
+        throw new Error("Run endpoint returned an invalid response.");
+      }
+
+      setRunFeedback({
+        status: "completed",
+        message: "Simulation completed.",
+        output: result.output,
+      });
+    } catch (error) {
+      setRunFeedback({
+        status: "error",
+        message:
+          error instanceof Error ? error.message : "Simulation run failed.",
+      });
+    } finally {
+      runRequestInFlight.current = false;
+    }
+  }
+
   return (
     <SimulationFrame state={state}>
       <div
@@ -351,11 +412,8 @@ export function SimulationDemo() {
       </section>
       <SimulationModeControl
         state={state}
-        onStateChange={(nextState) => {
-          setState(nextState);
-          setPendingSourceId(null);
-          setMovingBlockId(null);
-        }}
+        runFeedback={runFeedback}
+        onStateChange={handleModeChange}
       />
     </SimulationFrame>
   );

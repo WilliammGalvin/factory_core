@@ -11,6 +11,7 @@ import {
   reverseWire,
   updateBlockConfig,
 } from "../src/simulation-model";
+import { createSchematic } from "../src/schematic";
 
 describe("grid positions", () => {
   it("converts between cells and their centered grid points", () => {
@@ -207,6 +208,47 @@ describe("simulation model", () => {
       { id: "wire-1", from: "block-1", to: "block-2" },
     ]);
     expect(reverseWire(reversed, "missing")).toBe(reversed);
+  });
+
+  it("serializes the current grid as a versioned backend schematic", () => {
+    const withBlocks = placeBlock(
+      placeBlock(createSimulationModel(), "block-1", {
+        column: 4,
+        row: 7,
+      }),
+      "block-2",
+      { column: 5, row: 7 },
+    );
+    const configured = updateBlockConfig(withBlocks, "block-1", {
+      name: "Assembler",
+      capacityPerMinute: 90,
+      enabled: false,
+    });
+    const model = connectBlocks(configured, "wire-1", "block-2", "block-1");
+
+    expect(createSchematic(model)).toEqual({
+      schemaVersion: "1.0",
+      grid: {
+        columns: 128,
+        rows: 128,
+        coordinateSystem: "zero-based",
+      },
+      blocks: [
+        {
+          id: "block-1",
+          name: "Assembler",
+          position: { column: 4, row: 7 },
+          config: { capacityPerMinute: 90, enabled: false },
+        },
+        {
+          id: "block-2",
+          name: "Block 2",
+          position: { column: 5, row: 7 },
+          config: { capacityPerMinute: 60, enabled: true },
+        },
+      ],
+      connections: [{ id: "wire-1", from: "block-2", to: "block-1" }],
+    });
   });
 
   it("deletes a connection without changing blocks or the original model", () => {

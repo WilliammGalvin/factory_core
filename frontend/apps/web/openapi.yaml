@@ -1,0 +1,152 @@
+openapi: 3.1.0
+info:
+  title: Factory Simulation Runner API
+  version: 1.0.0
+  description: |
+    Submit the current frontend grid schematic for execution by the configured
+    simulator CLI. The adapter launches the CLI with
+    `--layout-json <compact schematic JSON>` and returns its stdout.
+    Configure the executable path with the server-side
+    `FACTORY_SIMULATOR_CLI` environment variable.
+servers:
+  - url: /
+paths:
+  /api/v1/runs:
+    post:
+      operationId: runSchematic
+      summary: Run a schematic
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [schematic]
+              properties:
+                schematic:
+                  $ref: "#/components/schemas/Schematic"
+      responses:
+        "200":
+          description: The simulator CLI completed successfully.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunResult"
+        "400":
+          description: The request does not match the schematic format.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "500":
+          description: The simulator CLI failed while running the schematic.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: The simulator CLI path is not configured.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+components:
+  schemas:
+    Schematic:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, grid, blocks, connections]
+      properties:
+        schemaVersion:
+          type: string
+          const: "1.0"
+        grid:
+          type: object
+          additionalProperties: false
+          required: [columns, rows, coordinateSystem]
+          properties:
+            columns:
+              type: integer
+              const: 128
+            rows:
+              type: integer
+              const: 128
+            coordinateSystem:
+              type: string
+              const: zero-based
+        blocks:
+          type: array
+          items:
+            $ref: "#/components/schemas/Block"
+        connections:
+          type: array
+          items:
+            $ref: "#/components/schemas/Connection"
+    Block:
+      type: object
+      additionalProperties: false
+      required: [id, name, position, config]
+      properties:
+        id:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          minLength: 1
+        position:
+          type: object
+          additionalProperties: false
+          required: [column, row]
+          properties:
+            column:
+              type: integer
+              minimum: 0
+              maximum: 127
+            row:
+              type: integer
+              minimum: 0
+              maximum: 127
+        config:
+          type: object
+          additionalProperties: false
+          required: [capacityPerMinute, enabled]
+          properties:
+            capacityPerMinute:
+              type: number
+              minimum: 0
+            enabled:
+              type: boolean
+    Connection:
+      type: object
+      additionalProperties: false
+      required: [id, from, to]
+      properties:
+        id:
+          type: string
+          minLength: 1
+        from:
+          type: string
+          minLength: 1
+          description: Source block ID; direction flows from source to destination.
+        to:
+          type: string
+          minLength: 1
+    RunResult:
+      type: object
+      additionalProperties: false
+      required: [status, output]
+      properties:
+        status:
+          type: string
+          const: completed
+        output:
+          type: string
+          description: Raw standard output emitted by the simulator CLI.
+    ApiError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: string
