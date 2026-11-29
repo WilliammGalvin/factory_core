@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import type { SimulationState } from "@orbit/sim-view";
-import { SimulationGrid } from "./simulation-grid";
 
 export interface SimulationFrameProps {
   state: SimulationState;
@@ -12,8 +11,10 @@ export function SimulationFrame({
   children,
 }: SimulationFrameProps) {
   return (
-    <div className="relative flex h-full w-full items-center justify-center">
-      <SimulationGrid state={state} />
+    <div
+      data-sim-state={state}
+      className="relative flex h-full w-full items-center justify-center"
+    >
       {children}
     </div>
   );
