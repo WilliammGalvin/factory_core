@@ -1,7 +1,7 @@
 export enum SimulationState {
   Edit = "edit",
-  Running = "running",
-  Viewing = "viewing",
+  Running = "run",
+  Viewing = "view",
 }
 
 export default SimulationState;

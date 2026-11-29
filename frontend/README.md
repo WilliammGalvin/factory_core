@@ -12,3 +12,9 @@ Run these commands from this directory:
 | `pnpm build:sim-view` | Build `@orbit/sim-view`                                                |
 | `pnpm start`          | Start the production web app                                           |
 
+## Simulation UI
+
+The demo's React components and mode state live in `apps/web`. The
+`@orbit/sim-view` package contains only platform-neutral simulation logic such
+as the simulation mode enum and grid geometry, so another frontend can reuse
+that logic without depending on React or Tailwind.
