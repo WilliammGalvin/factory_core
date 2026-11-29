@@ -1,12 +1,25 @@
-import { useRef, type MouseEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type PointerEvent,
+} from "react";
 import {
   createGrid,
   getGridPosition,
   positionToPoint,
   SimulationState,
   type GridPosition,
+  type GridPoint,
   type SimulationModel,
 } from "@orbit/sim-view";
+import { Info, X } from "lucide-react";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "../ui/tooltip";
 
 const GRID = createGrid();
 const CONNECTION_COLORS = [
@@ -22,28 +35,95 @@ export interface SimulationGridProps {
   model: SimulationModel;
   state: SimulationState;
   pendingSourceId: string | null;
+  movingBlockId: string | null;
+  activeBlockId: string | null;
+  activeWireId: string | null;
   onPlace(position: GridPosition): void;
+  onMoveBlock(position: GridPosition): void;
   onWireBlock(blockId: string): void;
+  onSelectBlock(blockId: string): void;
+  onSelectWire(wireId: string): void;
+  onHoverBlock(blockId: string): void;
   onCancelWire(): void;
+}
+
+interface Camera {
+  zoom: number;
+  panX: number;
+  panY: number;
+}
+
+interface PanPointer {
+  pointerId: number;
+  x: number;
+  y: number;
+  moved: boolean;
+}
+
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 3;
+const ZOOM_STEP = 1.15;
+
+function getArrowHead(from: GridPoint, to: GridPoint) {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const length = Math.hypot(dx, dy);
+  const directionX = dx / length;
+  const directionY = dy / length;
+  const tipX = to.x - directionX * 20;
+  const tipY = to.y - directionY * 20;
+  const baseX = tipX - directionX * 11;
+  const baseY = tipY - directionY * 11;
+  const perpendicularX = -directionY * 6;
+  const perpendicularY = directionX * 6;
+
+  return `${tipX},${tipY} ${baseX + perpendicularX},${baseY + perpendicularY} ${baseX - perpendicularX},${baseY - perpendicularY}`;
 }
 
 export function SimulationGrid({
   model,
   state,
   pendingSourceId,
+  movingBlockId,
+  activeBlockId,
+  activeWireId,
   onPlace,
+  onMoveBlock,
   onWireBlock,
+  onSelectBlock,
+  onSelectWire,
+  onHoverBlock,
   onCancelWire,
 }: SimulationGridProps) {
   const gridRef = useRef<HTMLDivElement>(null);
+  const panPointer = useRef<PanPointer | null>(null);
+  const spaceHeld = useRef(false);
+  const suppressClick = useRef(false);
+  const [camera, setCamera] = useState<Camera>({
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+  });
+  const [showInstructions, setShowInstructions] = useState(false);
+  const instructionsDialogRef = useRef<HTMLDialogElement>(null);
+  const [viewport, setViewport] = useState({ width: 800, height: 600 });
   const half = GRID.extent / 2;
   const interactive = state === SimulationState.Edit;
+  const fitScale = Math.min(viewport.width / 800, viewport.height / 600);
+  const screenScale = fitScale * camera.zoom;
   const pendingSource = model.blocks.find(
     (block) => block.id === pendingSourceId,
   );
   const pendingPoint = pendingSource
     ? positionToPoint(pendingSource, GRID)
     : undefined;
+
+  useEffect(() => {
+    const dialog = instructionsDialogRef.current;
+    if (showInstructions && dialog && !dialog.open) {
+      dialog.showModal();
+    }
+  }, [showInstructions]);
 
   function getPositionFromClientPoint(clientX: number, clientY: number) {
     const bounds = gridRef.current?.getBoundingClientRect();
@@ -54,11 +134,151 @@ export function SimulationGrid({
 
     return getGridPosition(
       {
-        x: clientX - bounds.left - bounds.width / 2,
-        y: clientY - bounds.top - bounds.height / 2,
+        x:
+          (clientX - bounds.left - bounds.width / 2) / screenScale -
+          camera.panX,
+        y:
+          (clientY - bounds.top - bounds.height / 2) / screenScale -
+          camera.panY,
       },
       GRID,
     );
+  }
+
+  useEffect(() => {
+    const element = gridRef.current;
+    if (!element) {
+      return;
+    }
+
+    const observer = new ResizeObserver(([entry]) => {
+      setViewport({
+        width: entry.contentRect.width,
+        height: entry.contentRect.height,
+      });
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (
+        event.code === "Space" &&
+        !(event.target instanceof HTMLElement && event.target.isContentEditable) &&
+        !(event.target instanceof HTMLInputElement) &&
+        !(event.target instanceof HTMLTextAreaElement) &&
+        !(event.target instanceof Element && event.target.closest("[role='button'], button"))
+      ) {
+        spaceHeld.current = true;
+        event.preventDefault();
+      }
+    }
+
+    function handleKeyUp(event: KeyboardEvent) {
+      if (event.code === "Space") {
+        spaceHeld.current = false;
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+    };
+  }, []);
+
+  useEffect(() => {
+    const element = gridRef.current;
+    if (!element) {
+      return;
+    }
+
+    function handleWheel(event: globalThis.WheelEvent) {
+      event.preventDefault();
+      const bounds = gridRef.current?.getBoundingClientRect();
+      if (!bounds) {
+        return;
+      }
+
+      setCamera((current) => {
+        const zoom = Math.min(
+          MAX_ZOOM,
+          Math.max(
+            MIN_ZOOM,
+            current.zoom * (event.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP),
+          ),
+        );
+        if (zoom === current.zoom) {
+          return current;
+        }
+
+        const pointerX =
+          (event.clientX - bounds.left - bounds.width / 2) / fitScale;
+        const pointerY =
+          (event.clientY - bounds.top - bounds.height / 2) / fitScale;
+        const worldX = pointerX / current.zoom - current.panX;
+        const worldY = pointerY / current.zoom - current.panY;
+
+        return {
+          zoom,
+          panX: pointerX / zoom - worldX,
+          panY: pointerY / zoom - worldY,
+        };
+      });
+    }
+
+    element.addEventListener("wheel", handleWheel, { passive: false });
+    return () => element.removeEventListener("wheel", handleWheel);
+  }, [fitScale]);
+
+  function handlePointerDown(event: PointerEvent<HTMLDivElement>) {
+    const canPan = event.button === 1 || (event.button === 0 && spaceHeld.current);
+    if (!canPan) {
+      return;
+    }
+
+    event.preventDefault();
+    panPointer.current = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      moved: false,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function handlePointerMove(event: PointerEvent<HTMLDivElement>) {
+    const pan = panPointer.current;
+    if (!pan || pan.pointerId !== event.pointerId) {
+      return;
+    }
+
+    const deltaX = event.clientX - pan.x;
+    const deltaY = event.clientY - pan.y;
+    if (deltaX !== 0 || deltaY !== 0) {
+      pan.moved = true;
+      setCamera((current) => ({
+        ...current,
+        panX: current.panX + deltaX / screenScale,
+        panY: current.panY + deltaY / screenScale,
+      }));
+      pan.x = event.clientX;
+      pan.y = event.clientY;
+    }
+  }
+
+  function finishPan(event: PointerEvent<HTMLDivElement>) {
+    const pan = panPointer.current;
+    if (!pan || pan.pointerId !== event.pointerId) {
+      return;
+    }
+    suppressClick.current = pan.moved;
+    panPointer.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
   }
 
   function handleGridClick(event: MouseEvent<HTMLDivElement>) {
@@ -68,7 +288,11 @@ export function SimulationGrid({
 
     const position = getPositionFromClientPoint(event.clientX, event.clientY);
     if (position) {
-      onPlace(position);
+      if (movingBlockId) {
+        onMoveBlock(position);
+      } else {
+        onPlace(position);
+      }
     }
   }
 
@@ -79,117 +303,362 @@ export function SimulationGrid({
     }
   }
 
+  function adjustZoom(direction: 1 | -1) {
+    const bounds = gridRef.current?.getBoundingClientRect();
+    if (!bounds) {
+      return;
+    }
+
+    setCamera((current) => {
+      const zoom = Math.min(
+        MAX_ZOOM,
+        Math.max(
+          MIN_ZOOM,
+          current.zoom * (direction > 0 ? ZOOM_STEP : 1 / ZOOM_STEP),
+        ),
+      );
+      if (zoom === current.zoom) {
+        return current;
+      }
+
+      const worldX = -current.panX;
+      const worldY = -current.panY;
+      return {
+        zoom,
+        panX: -worldX,
+        panY: -worldY,
+      };
+    });
+  }
+
+  function resetCamera() {
+    setCamera({ zoom: 1, panX: 0, panY: 0 });
+  }
+
   return (
     <div
       ref={gridRef}
       data-simulation-grid
       data-sim-state={state}
       onClick={handleGridClick}
+      onClickCapture={(event) => {
+        if (suppressClick.current) {
+          suppressClick.current = false;
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
       onContextMenu={handleContextMenu}
-      className={`relative h-[600px] w-[800px] overflow-hidden border border-neutral-300 bg-white ${
-        interactive ? "cursor-crosshair" : "cursor-default"
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={finishPan}
+      onPointerCancel={finishPan}
+      className={`relative h-full max-h-[600px] w-auto max-w-[calc(100%-304px)] shrink-0 aspect-[4/3] touch-none overflow-hidden rounded-lg border border-neutral-300 bg-white ${
+        panPointer.current
+          ? "cursor-grabbing"
+          : movingBlockId
+            ? "cursor-move"
+            : interactive
+              ? "cursor-crosshair"
+              : "cursor-default"
       }`}
     >
-      <svg
-        width={GRID.extent}
-        height={GRID.extent}
-        viewBox={`${-half} ${-half} ${GRID.extent} ${GRID.extent}`}
-        aria-hidden
-        className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+      <div
+        className="pointer-events-none absolute left-1/2 top-1/2 h-[600px] w-[800px] origin-center"
+        style={{
+          transform: `translate(-50%, -50%) scale(${screenScale}) translate(${camera.panX}px, ${camera.panY}px)`,
+        }}
       >
-        <g
-          stroke="#64748B"
-          strokeWidth={1}
-          strokeOpacity={0.14}
-          shapeRendering="crispEdges"
+        <svg
+          width={GRID.extent}
+          height={GRID.extent}
+          viewBox={`${-half} ${-half} ${GRID.extent} ${GRID.extent}`}
+          role="group"
+          aria-label="Simulation connections"
+          className="absolute left-[400px] top-[300px] -translate-x-1/2 -translate-y-1/2"
         >
-          {GRID.lines.map((line, i) => (
-            <line key={i} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} />
-          ))}
-        </g>
-        {model.wires.map((wire, index) => {
-          const fromBlock = model.blocks.find(
-            (block) => block.id === wire.from,
-          );
-          const toBlock = model.blocks.find((block) => block.id === wire.to);
-
-          if (!fromBlock || !toBlock) {
-            return null;
-          }
-
-          const from = positionToPoint(fromBlock, GRID);
-          const to = positionToPoint(toBlock, GRID);
-
-          return (
-            <path
-              key={wire.id}
-              d={`M ${from.x} ${from.y} L ${to.x} ${to.y}`}
-              fill="none"
-              stroke={CONNECTION_COLORS[index % CONNECTION_COLORS.length]}
-              strokeWidth={3}
-              strokeLinecap="round"
-              opacity={0.9}
-            />
-          );
-        })}
-        {pendingPoint && (
-          <circle
-            cx={pendingPoint.x}
-            cy={pendingPoint.y}
-            r={14}
+          <g
+            stroke="#64748B"
+            strokeWidth={1}
+            strokeOpacity={0.14}
+            shapeRendering="crispEdges"
+          >
+            {GRID.lines.map((line, i) => (
+              <line key={i} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} />
+            ))}
+          </g>
+          <rect
+            x={-half}
+            y={-half}
+            width={GRID.extent}
+            height={GRID.extent}
             fill="none"
-            stroke="#0072B2"
-            strokeWidth={2}
-            strokeDasharray="4 3"
+            stroke="#334155"
+            strokeWidth={8}
           />
-        )}
-      </svg>
+          {model.wires.map((wire, index) => {
+            const fromBlock = model.blocks.find(
+              (block) => block.id === wire.from,
+            );
+            const toBlock = model.blocks.find((block) => block.id === wire.to);
+
+            if (!fromBlock || !toBlock) {
+              return null;
+            }
+
+            const from = positionToPoint(fromBlock, GRID);
+            const to = positionToPoint(toBlock, GRID);
+            const color = CONNECTION_COLORS[index % CONNECTION_COLORS.length];
+            const selected = wire.id === activeWireId;
+            const selectWire = () => onSelectWire(wire.id);
+
+            return (
+              <g key={wire.id}>
+                <path
+                  d={`M ${from.x} ${from.y} L ${to.x} ${to.y}`}
+                  fill="none"
+                  stroke="transparent"
+                  strokeWidth={16}
+                  vectorEffect="non-scaling-stroke"
+                  style={{ pointerEvents: "stroke", cursor: "pointer" }}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Connection from ${fromBlock.config.name} to ${toBlock.config.name}`}
+                  aria-pressed={selected}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    selectWire();
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      selectWire();
+                    }
+                  }}
+                />
+                <path
+                  d={`M ${from.x} ${from.y} L ${to.x} ${to.y}`}
+                  fill="none"
+                  stroke={selected ? "#EAB308" : color}
+                  strokeWidth={selected ? 4 : 3}
+                  strokeLinecap="round"
+                  opacity={selected ? 1 : 0.9}
+                  vectorEffect="non-scaling-stroke"
+                  pointerEvents="none"
+                />
+                <polygon
+                  points={getArrowHead(from, to)}
+                  fill={selected ? "#EAB308" : color}
+                  vectorEffect="non-scaling-stroke"
+                  pointerEvents="none"
+                />
+              </g>
+            );
+          })}
+          {pendingPoint && (
+            <circle
+              cx={pendingPoint.x}
+              cy={pendingPoint.y}
+              r={14}
+              fill="none"
+              stroke="#0072B2"
+              strokeWidth={2}
+              strokeDasharray="4 3"
+            />
+          )}
+        </svg>
 
       {model.blocks.map((block, index) => {
         const point = positionToPoint(block, GRID);
         const color = CONNECTION_COLORS[index % CONNECTION_COLORS.length];
-        const selected = block.id === pendingSourceId;
+        const selected =
+          block.id === activeBlockId || block.id === pendingSourceId;
 
         return (
-          <button
-            key={block.id}
-            type="button"
-            aria-label={`Block ${index + 1}, at column ${block.column + 1}, row ${block.row + 1}`}
-            title={
-              interactive
-                ? "Right-click to start or complete a wire"
-                : `Block ${index + 1}`
-            }
-            onClick={(event) => event.stopPropagation()}
-            onContextMenu={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              if (interactive) {
-                onWireBlock(block.id);
-              }
-            }}
-            style={{
-              left: `calc(50% + ${point.x}px)`,
-              top: `calc(50% + ${point.y}px)`,
-              borderColor: color,
-              boxShadow: selected ? `0 0 0 3px ${color}40` : undefined,
-            }}
-            className="absolute z-[1] flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border-2 bg-white text-[10px] font-semibold text-neutral-800 shadow-sm transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
-          >
-            {String(index + 1).padStart(2, "0")}
-          </button>
+          <Tooltip key={block.id}>
+            <TooltipTrigger asChild>
+              <button
+                data-simulation-block
+                type="button"
+                aria-label={`Block ${index + 1}, at column ${block.column + 1}, row ${block.row + 1}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onSelectBlock(block.id);
+                }}
+                onMouseEnter={() => onHoverBlock(block.id)}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (interactive) {
+                    onWireBlock(block.id);
+                  }
+                }}
+                style={{
+                  left: `${400 + point.x}px`,
+                  top: `${300 + point.y}px`,
+                  borderColor: color,
+                  boxShadow: selected ? `0 0 0 3px ${color}40` : undefined,
+                }}
+                className="pointer-events-auto absolute z-[1] flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border-2 bg-white text-[10px] font-semibold text-neutral-800 shadow-sm transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
+              >
+                {String(index + 1).padStart(2, "0")}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right">
+              <p className="font-medium">{block.config.name}</p>
+              <p className="text-neutral-300">
+                Grid position {block.column + 1}, {block.row + 1}
+              </p>
+              {interactive && (
+                <p className="mt-1 border-t border-neutral-700 pt-1 text-neutral-300">
+                  Left-click to inspect · right-click to connect
+                </p>
+              )}
+            </TooltipContent>
+          </Tooltip>
         );
       })}
+      </div>
 
       <div
-        aria-live="polite"
-        className="absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-lg border border-neutral-200 bg-white/95 px-3 py-2 text-xs text-neutral-600 shadow-sm"
+        onClick={(event) => event.stopPropagation()}
+        onPointerDown={(event) => event.stopPropagation()}
+        className="absolute left-3 top-3 z-10 rounded-lg border border-neutral-200 bg-white/95 p-1 shadow-sm"
       >
-        {!interactive
-          ? "Switch to Edit to change the simulation"
-          : pendingSource
-            ? "Right-click another block to wire · right-click empty space to cancel"
-            : "Left-click to place a block · right-click two blocks to wire them"}
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              aria-label="Grid instructions"
+              onClick={() => setShowInstructions(true)}
+              className="flex h-7 w-7 items-center justify-center rounded text-neutral-700 hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+            >
+              <Info aria-hidden="true" size={16} />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">Grid instructions</TooltipContent>
+        </Tooltip>
+      </div>
+      <dialog
+        ref={instructionsDialogRef}
+        aria-labelledby="grid-instructions-title"
+        onCancel={() => setShowInstructions(false)}
+        onClose={() => setShowInstructions(false)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            instructionsDialogRef.current?.close();
+          }
+        }}
+        onClick={(event) => event.stopPropagation()}
+        onPointerDown={(event) => event.stopPropagation()}
+        className="fixed inset-0 m-auto max-h-[min(80vh,36rem)] w-[min(32rem,calc(100%-2rem))] overflow-y-auto rounded-xl border border-neutral-200 bg-white p-0 text-neutral-900 shadow-2xl backdrop:bg-neutral-950/40"
+      >
+        <div className="flex items-start justify-between gap-4 border-b border-neutral-100 px-5 py-4">
+          <div>
+            <h2
+              id="grid-instructions-title"
+              className="text-base font-semibold"
+            >
+              Grid instructions
+            </h2>
+            <p className="mt-1 text-sm text-neutral-500">
+              Controls for editing and navigating the simulation.
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="Close grid instructions"
+            onClick={() => instructionsDialogRef.current?.close()}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+          >
+            <X aria-hidden="true" size={16} />
+          </button>
+        </div>
+        <div className="space-y-5 px-5 py-4 text-sm">
+          <section aria-labelledby="grid-editing-title">
+            <h3 id="grid-editing-title" className="font-medium">
+              Editing blocks
+            </h3>
+            <ul className="mt-2 space-y-1.5 text-neutral-600">
+              <li>Left-click an empty cell to place a block.</li>
+              <li>Left-click a block to inspect its settings and statistics.</li>
+              <li>Right-click a source block, then a destination block to connect them.</li>
+              <li>Right-click empty space to cancel a pending connection.</li>
+              <li>Click a connection to inspect its direction; its arrow points from source to destination.</li>
+              <li>Use the connection inspector to reverse or delete a connection.</li>
+              <li>Use the inspector’s move button, then click an empty cell to relocate a block.</li>
+              <li>Use the inspector’s trash button to delete a block and its connected wires.</li>
+              <li>Press Ctrl+Z (or Cmd+Z on Mac) to undo the last block placement or deletion.</li>
+            </ul>
+          </section>
+          <section aria-labelledby="grid-navigation-title">
+            <h3 id="grid-navigation-title" className="font-medium">
+              Navigating the grid
+            </h3>
+            <ul className="mt-2 space-y-1.5 text-neutral-600">
+              <li>Scroll to zoom; use the buttons in the top-right to zoom or reset.</li>
+              <li>Middle-drag or hold Space and left-drag to pan.</li>
+            </ul>
+          </section>
+          <section aria-labelledby="grid-modes-title">
+            <h3 id="grid-modes-title" className="font-medium">
+              Simulation modes
+            </h3>
+            <ul className="mt-2 space-y-1.5 text-neutral-600">
+              <li>Edit mode enables placing, connecting, moving, and deleting blocks.</li>
+              <li>View and Run modes disable editing actions.</li>
+            </ul>
+          </section>
+        </div>
+      </dialog>
+      <div
+        onClick={(event) => event.stopPropagation()}
+        onPointerDown={(event) => event.stopPropagation()}
+        className="absolute right-3 top-3 z-10 flex items-center gap-1 rounded-lg border border-neutral-200 bg-white/95 p-1 shadow-sm"
+      >
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              aria-label="Zoom out"
+              onClick={() => adjustZoom(-1)}
+              className="flex h-7 w-7 items-center justify-center rounded text-sm text-neutral-700 hover:bg-neutral-100"
+            >
+              −
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">Zoom out</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              aria-label="Reset zoom"
+              onClick={resetCamera}
+              className="min-w-12 rounded px-1 text-xs tabular-nums text-neutral-600 hover:bg-neutral-100"
+            >
+              {Math.round(camera.zoom * 100)}%
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">
+            Reset zoom and position
+          </TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              aria-label="Zoom in"
+              onClick={() => adjustZoom(1)}
+              className="flex h-7 w-7 items-center justify-center rounded text-sm text-neutral-700 hover:bg-neutral-100"
+            >
+              +
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">Zoom in</TooltipContent>
+        </Tooltip>
       </div>
     </div>
   );

@@ -13,7 +13,7 @@ export function SimulationFrame({
   return (
     <div
       data-sim-state={state}
-      className="relative flex h-full w-full items-center justify-center"
+      className="relative h-full min-h-[640px] w-full min-w-[920px] overflow-hidden rounded-2xl border border-neutral-200 bg-neutral-50 shadow-sm"
     >
       {children}
     </div>
