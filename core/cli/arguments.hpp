@@ -9,6 +9,7 @@ namespace factory::cli {
 
 struct arguments {
   std::optional<std::string> layout_json;
+  bool layout_stdin{false};
   bool show_help{false};
 };
 

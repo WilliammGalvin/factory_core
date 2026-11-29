@@ -1,5 +1,8 @@
 import { Eye, Pencil, Play } from "lucide-react";
-import { SimulationState } from "@orbit/sim-view";
+import {
+  SimulationState,
+  type SimulationEvent,
+} from "@orbit/sim-view";
 import {
   Tooltip,
   TooltipContent,
@@ -21,7 +24,7 @@ export interface SimulationModeControlProps {
 export interface RunFeedback {
   status: "submitting" | "completed" | "error";
   message: string;
-  output?: string;
+  events?: SimulationEvent[];
 }
 
 export function SimulationModeControl({
@@ -77,16 +80,36 @@ export function SimulationModeControl({
           }`}
         >
           <p>{runFeedback.message}</p>
-          {runFeedback.output && (
+          {runFeedback.events && runFeedback.events.length > 0 ? (
             <details className="mt-1">
               <summary className="cursor-pointer font-medium">
-                View simulator output
+                View {runFeedback.events.length} simulation events
               </summary>
-              <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap font-mono">
-                {runFeedback.output}
-              </pre>
+              <ol
+                aria-label="Simulation events"
+                className="mt-2 max-h-64 space-y-2 overflow-auto"
+              >
+                {runFeedback.events.map((event, index) => (
+                  <li
+                    key={`${event.seq}-${index}`}
+                    className="rounded border border-neutral-200 bg-white/70 p-2"
+                  >
+                    <div className="flex items-center justify-between gap-3 font-medium">
+                      <span>{event.type.replaceAll("_", " ")}</span>
+                      <span className="shrink-0 font-mono">
+                        t={event.time}
+                      </span>
+                    </div>
+                    <pre className="mt-1 whitespace-pre-wrap break-words font-mono">
+                      {JSON.stringify(event.payload)}
+                    </pre>
+                  </li>
+                ))}
+              </ol>
             </details>
-          )}
+          ) : runFeedback.status === "completed" ? (
+            <p className="mt-1 text-neutral-500">No events were emitted.</p>
+          ) : null}
         </div>
       )}
     </div>

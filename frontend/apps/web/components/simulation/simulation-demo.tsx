@@ -7,6 +7,7 @@ import {
   createSchematic,
   deleteBlock,
   deleteWire,
+  isSimulationEvent,
   moveBlock,
   placeBlock,
   restoreBlock,
@@ -14,6 +15,7 @@ import {
   SimulationState,
   updateBlockConfig,
   type SimulationBlock,
+  type SimulationEvent,
   type SimulationWire,
   type GridPosition,
 } from "@orbit/sim-view";
@@ -35,6 +37,20 @@ type BlockUndoAction =
       index: number;
       wires: SimulationWire[];
     };
+
+function isRunResult(
+  value: unknown,
+): value is { status: "completed"; events: SimulationEvent[] } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "status" in value &&
+    value.status === "completed" &&
+    "events" in value &&
+    Array.isArray(value.events) &&
+    value.events.every(isSimulationEvent)
+  );
+}
 
 export function SimulationDemo() {
   const [state, setState] = useState(SimulationState.Edit);
@@ -282,7 +298,11 @@ export function SimulationDemo() {
     setRunFeedback({ status: "submitting", message: "Submitting schematic…" });
 
     try {
-      const response = await fetch("/api/v1/runs", {
+      const apiBaseUrl = process.env.NEXT_PUBLIC_FACTORY_GO_API_URL;
+      const runEndpoint = apiBaseUrl
+        ? new URL("/api/v1/runs", apiBaseUrl).toString()
+        : "/api/v1/runs";
+      const response = await fetch(runEndpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ schematic: createSchematic(modelRef.current) }),
@@ -300,21 +320,14 @@ export function SimulationDemo() {
         throw new Error(message);
       }
 
-      if (
-        typeof result !== "object" ||
-        result === null ||
-        !("status" in result) ||
-        result.status !== "completed" ||
-        !("output" in result) ||
-        typeof result.output !== "string"
-      ) {
+      if (!isRunResult(result)) {
         throw new Error("Run endpoint returned an invalid response.");
       }
 
       setRunFeedback({
         status: "completed",
-        message: "Simulation completed.",
-        output: result.output,
+        message: "Request completed; simulation events are not produced yet.",
+        events: result.events,
       });
     } catch (error) {
       setRunFeedback({

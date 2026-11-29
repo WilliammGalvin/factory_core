@@ -3,6 +3,7 @@
 #include "arguments.hpp"
 
 #include <iostream>
+#include <sstream>
 #include <string_view>
 #include <vector>
 
@@ -10,6 +11,7 @@ namespace {
 
 void print_usage(std::ostream &output) {
   output << "Usage: factory_cli --layout-json <schematic-json>\n"
+            "       factory_cli --layout-stdin < schematic.json\n"
             "       factory_cli --help\n";
 }
 
@@ -28,23 +30,37 @@ int main(int argc, char **argv) {
     print_usage(std::cerr);
     return 2;
   }
-  
+
   if (parsed_arguments.value->show_help) {
     print_usage(std::cout);
     return 0;
   }
 
+  std::string layout_json;
+  if (parsed_arguments.value->layout_stdin) {
+    std::ostringstream input;
+    input << std::cin.rdbuf();
+    if (std::cin.bad()) {
+      std::cerr << "error: unable to read schematic from standard input\n";
+      return 2;
+    }
+    layout_json = input.str();
+  } else {
+    layout_json = *parsed_arguments.value->layout_json;
+  }
+
   const factory::parse_result<factory::schematic> parsed_schematic =
-      factory::parse_schematic(*parsed_arguments.value->layout_json);
+      factory::parse_schematic(layout_json);
   if (!parsed_schematic.value) {
     for (const factory::diagnostic &issue : parsed_schematic.diagnostics)
       std::cerr << "error: " << issue.path << ": " << issue.message << '\n';
     return 2;
   }
 
-  std::cout << "Schematic parsed: " << parsed_schematic.value->blocks.size()
+  std::cerr << "Schematic parsed: " << parsed_schematic.value->blocks.size()
             << " blocks, " << parsed_schematic.value->connections.size()
             << " connections.\n";
-  std::cerr << "error: simulation execution is not implemented yet\n";
-  return 3;
+  std::cerr << "warning: simulation runner is not implemented; "
+               "returning an empty event stream\n";
+  return 0;
 }

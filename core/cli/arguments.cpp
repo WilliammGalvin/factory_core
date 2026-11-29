@@ -10,11 +10,22 @@ argument_result parse_arguments(const std::vector<std::string_view> &values) {
       continue;
     }
 
+    if (values[i] == "--layout-stdin") {
+      if (result.layout_stdin)
+        return {{}, "--layout-stdin may only be specified once"};
+      if (result.layout_json)
+        return {{}, "--layout-stdin cannot be combined with --layout-json"};
+      result.layout_stdin = true;
+      continue;
+    }
+
     if (values[i] != "--layout-json")
       return {{}, "unknown argument: " + std::string(values[i])};
 
     if (result.layout_json)
       return {{}, "--layout-json may only be specified once"};
+    if (result.layout_stdin)
+      return {{}, "--layout-json cannot be combined with --layout-stdin"};
 
     if (i + 1 >= values.size())
       return {{}, "--layout-json requires a JSON value"};
@@ -22,11 +33,11 @@ argument_result parse_arguments(const std::vector<std::string_view> &values) {
     result.layout_json = std::string(values[++i]);
   }
 
-  if (!result.show_help && !result.layout_json)
-    return {{}, "missing required argument: --layout-json"};
+  if (!result.show_help && !result.layout_json && !result.layout_stdin)
+    return {{}, "missing required argument: --layout-json or --layout-stdin"};
 
-  if (result.show_help && result.layout_json)
-    return {{}, "--help cannot be combined with --layout-json"};
+  if (result.show_help && (result.layout_json || result.layout_stdin))
+    return {{}, "--help cannot be combined with a layout argument"};
 
   return {std::move(result), {}};
 }

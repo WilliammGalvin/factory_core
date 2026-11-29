@@ -2,6 +2,7 @@
 
 #include <arguments.hpp>
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <string_view>
@@ -80,6 +81,19 @@ int main() {
   require(cli_arguments.value->layout_json == valid_schematic,
           "CLI preserves the full JSON argument");
 
+  const auto stdin_cli_arguments =
+      factory::cli::parse_arguments({"--layout-stdin"});
+  require(stdin_cli_arguments.value.has_value(),
+          "CLI accepts schematic input from stdin");
+  require(stdin_cli_arguments.value->layout_stdin,
+          "CLI records stdin layout mode");
+
+  const auto conflicting_cli_arguments =
+      factory::cli::parse_arguments(
+          {"--layout-stdin", "--layout-json", valid_schematic});
+  require(!conflicting_cli_arguments.value.has_value(),
+          "CLI rejects conflicting layout input modes");
+
   const auto missing_cli_value =
       factory::cli::parse_arguments({"--layout-json"});
   require(!missing_cli_value.value.has_value(),
@@ -89,4 +103,61 @@ int main() {
       factory::cli::parse_arguments({"--unknown"});
   require(!unknown_cli_argument.value.has_value(),
           "CLI rejects unknown arguments");
+
+  const std::vector<factory::log_record> log{
+      {0, 0,
+       factory::order_released{factory::order_id{"order\"\n1"},
+                               factory::item_id{"item-1"}, 5}},
+      {1, 1, factory::order_completed{factory::order_id{"order-1"}, 5, true}},
+      {2, 2, factory::order_cancelled{factory::order_id{"order-2"}}},
+      {3, 3,
+       factory::job_created{factory::job_id{"job-1"},
+                            factory::order_id{"order-1"}, 2}},
+      {4, 4,
+       factory::job_moved{factory::job_id{"job-1"},
+                          factory::buffer_id{"buffer-1"},
+                          factory::buffer_id{"buffer-2"}}},
+      {5, 5,
+       factory::step_started{factory::job_id{"job-1"},
+                             factory::step_id{"step-1"},
+                             factory::resource_id{"resource-1"}}},
+      {6, 6,
+       factory::step_finished{factory::job_id{"job-1"},
+                              factory::step_id{"step-1"},
+                              factory::resource_id{"resource-1"}, 4, 1}},
+      {7, 7,
+       factory::step_interrupted{factory::job_id{"job-1"},
+                                 factory::step_id{"step-1"},
+                                 factory::resource_id{"resource-1"}}},
+      {8, 8, factory::resource_failed{factory::resource_id{"resource-1"}}},
+      {9, 9, factory::resource_repaired{factory::resource_id{"resource-1"}}},
+      {10, 10,
+       factory::resource_shift{factory::resource_id{"resource-1"}, false}},
+      {11, 11,
+       factory::stock_changed{factory::buffer_id{"buffer-1"},
+                              factory::item_id{"item-1"}, -2, 3}},
+      {12, 12,
+       factory::stock_out{factory::buffer_id{"buffer-1"},
+                          factory::item_id{"item-1"}, 2}}};
+  const std::string event_stream = factory::to_ndjson(log);
+  require(
+      event_stream.find(
+          R"json({"seq":0,"time":0,"type":"order_released","payload":{"order":"order\"\n1","product":"item-1","quantity":5}})json") !=
+          std::string::npos,
+      "NDJSON serialization escapes strings and includes event envelopes");
+  require(event_stream.find("\"type\":\"stock_out\"") != std::string::npos,
+          "NDJSON serialization includes each event variant");
+  for (const std::string_view event_type :
+       {"order_released", "order_completed", "order_cancelled", "job_created",
+        "job_moved", "step_started", "step_finished", "step_interrupted",
+        "resource_failed", "resource_repaired", "resource_shift",
+        "stock_changed", "stock_out"}) {
+    require(event_stream.find("\"type\":\"" + std::string(event_type) + '"') !=
+                std::string::npos,
+            "NDJSON serialization supports every domain event type");
+  }
+  require(
+      std::count(event_stream.begin(), event_stream.end(), '\n') ==
+          static_cast<std::ptrdiff_t>(log.size()),
+      "NDJSON serialization writes one newline-terminated event per record");
 }

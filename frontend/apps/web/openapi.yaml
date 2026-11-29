@@ -3,11 +3,15 @@ info:
   title: Factory Simulation Runner API
   version: 1.0.0
   description: |
-    Submit the current frontend grid schematic for execution by the configured
-    simulator CLI. The adapter launches the CLI with
-    `--layout-json <compact schematic JSON>` and returns its stdout.
-    Configure the executable path with the server-side
-    `FACTORY_SIMULATOR_CLI` environment variable.
+    Submit the current frontend grid schematic to the Go middleware API. The
+    browser calls it directly when `NEXT_PUBLIC_FACTORY_GO_API_URL` is set;
+    otherwise the Next.js route proxies the same-origin request. The Go service
+    launches the configured simulator CLI with `--layout-stdin` and
+    sends the compact schematic JSON through stdin. On success, the CLI writes
+    one simulation event per line to stdout as NDJSON; diagnostics belong on
+    stderr.
+    Configure `FACTORY_ALLOWED_ORIGIN` and `FACTORY_SIMULATOR_CLI` in the Go
+    service environment.
 servers:
   - url: /
 paths:
@@ -39,6 +43,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiError"
+        "413":
+          description: The request body exceeds the middleware size limit.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
         "500":
           description: The simulator CLI failed while running the schematic.
           content:
@@ -46,7 +56,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiError"
         "503":
-          description: The simulator CLI path is not configured.
+          description: The simulator CLI path is not configured in Go.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "502":
+          description: The Next.js proxy cannot reach the Go middleware API.
           content:
             application/json:
               schema:
@@ -135,14 +151,156 @@ components:
     RunResult:
       type: object
       additionalProperties: false
-      required: [status, output]
+      required: [status, events]
       properties:
         status:
           type: string
           const: completed
-        output:
+        events:
+          type: array
+          description: Ordered simulation events collected from CLI stdout.
+          items:
+            $ref: "#/components/schemas/SimulationEvent"
+    SimulationEvent:
+      type: object
+      additionalProperties: false
+      required: [seq, time, type, payload]
+      properties:
+        seq:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+          description: Monotonically increasing event sequence number.
+        time:
+          type: integer
+          minimum: -9007199254740991
+          maximum: 9007199254740991
+          description: Simulation time in scenario ticks.
+        type:
           type: string
-          description: Raw standard output emitted by the simulator CLI.
+          enum:
+            - order_released
+            - order_completed
+            - order_cancelled
+            - job_created
+            - job_moved
+            - step_started
+            - step_finished
+            - step_interrupted
+            - resource_failed
+            - resource_repaired
+            - resource_shift
+            - stock_changed
+            - stock_out
+        payload:
+          description: Payload shape is specific to the associated event type.
+          oneOf:
+            - $ref: "#/components/schemas/OrderReleasedPayload"
+            - $ref: "#/components/schemas/OrderCompletedPayload"
+            - $ref: "#/components/schemas/OrderCancelledPayload"
+            - $ref: "#/components/schemas/JobCreatedPayload"
+            - $ref: "#/components/schemas/JobMovedPayload"
+            - $ref: "#/components/schemas/StepStartedPayload"
+            - $ref: "#/components/schemas/StepFinishedPayload"
+            - $ref: "#/components/schemas/StepInterruptedPayload"
+            - $ref: "#/components/schemas/ResourcePayload"
+            - $ref: "#/components/schemas/ResourceShiftPayload"
+            - $ref: "#/components/schemas/StockChangedPayload"
+            - $ref: "#/components/schemas/StockOutPayload"
+    OrderReleasedPayload:
+      type: object
+      additionalProperties: false
+      required: [order, product, quantity]
+      properties:
+        order: { type: string, minLength: 1 }
+        product: { type: string, minLength: 1 }
+        quantity: { type: integer }
+    OrderCompletedPayload:
+      type: object
+      additionalProperties: false
+      required: [order, quantity, late]
+      properties:
+        order: { type: string, minLength: 1 }
+        quantity: { type: integer }
+        late: { type: boolean }
+    OrderCancelledPayload:
+      type: object
+      additionalProperties: false
+      required: [order]
+      properties:
+        order: { type: string, minLength: 1 }
+    JobCreatedPayload:
+      type: object
+      additionalProperties: false
+      required: [job, order, quantity]
+      properties:
+        job: { type: string, minLength: 1 }
+        order: { type: string, minLength: 1 }
+        quantity: { type: integer }
+    JobMovedPayload:
+      type: object
+      additionalProperties: false
+      required: [job, from, to]
+      properties:
+        job: { type: string, minLength: 1 }
+        from: { type: string, minLength: 1 }
+        to: { type: string, minLength: 1 }
+    StepStartedPayload:
+      type: object
+      additionalProperties: false
+      required: [job, step, resource]
+      properties:
+        job: { type: string, minLength: 1 }
+        step: { type: string, minLength: 1 }
+        resource: { type: string, minLength: 1 }
+    StepFinishedPayload:
+      type: object
+      additionalProperties: false
+      required: [job, step, resource, good, scrap]
+      properties:
+        job: { type: string, minLength: 1 }
+        step: { type: string, minLength: 1 }
+        resource: { type: string, minLength: 1 }
+        good: { type: integer }
+        scrap: { type: integer }
+    StepInterruptedPayload:
+      type: object
+      additionalProperties: false
+      required: [id, step, resource]
+      properties:
+        id: { type: string, minLength: 1 }
+        step: { type: string, minLength: 1 }
+        resource: { type: string, minLength: 1 }
+    ResourcePayload:
+      type: object
+      additionalProperties: false
+      required: [resource]
+      properties:
+        resource: { type: string, minLength: 1 }
+    ResourceShiftPayload:
+      type: object
+      additionalProperties: false
+      required: [resource, on_shift]
+      properties:
+        resource: { type: string, minLength: 1 }
+        on_shift: { type: boolean }
+    StockChangedPayload:
+      type: object
+      additionalProperties: false
+      required: [buffer, item, delta, level]
+      properties:
+        buffer: { type: string, minLength: 1 }
+        item: { type: string, minLength: 1 }
+        delta: { type: integer }
+        level: { type: integer }
+    StockOutPayload:
+      type: object
+      additionalProperties: false
+      required: [buffer, item, shortfall]
+      properties:
+        buffer: { type: string, minLength: 1 }
+        item: { type: string, minLength: 1 }
+        shortfall: { type: integer }
     ApiError:
       type: object
       additionalProperties: false
