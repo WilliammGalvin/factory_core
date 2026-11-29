@@ -5,7 +5,9 @@
 #include <model/kpi.hpp>
 #include <model/log.hpp>
 #include <model/report.hpp>
+#include <model/report.hpp>
 #include <model/scenario.hpp>
+#include <model/schematic.hpp>
 #include <model/snapshot.hpp>
 #include <optional>
 #include <span>
@@ -22,6 +24,7 @@ template <class T> struct parse_result {
 
 [[nodiscard]] parse_result<factory_def> parse_factory(std::string_view json);
 [[nodiscard]] parse_result<scenario> parse_scenario(std::string_view json);
+[[nodiscard]] parse_result<schematic> parse_schematic(std::string_view json);
 [[nodiscard]] parse_result<command> parse_command(std::string_view json);
 
 [[nodiscard]] std::string to_json(const factory_def &model);

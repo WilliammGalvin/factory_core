@@ -12,5 +12,6 @@
 #include <model/policy.hpp>
 #include <model/report.hpp>
 #include <model/scenario.hpp>
+#include <model/schematic.hpp>
 #include <model/snapshot.hpp>
 #include <model/time.hpp>

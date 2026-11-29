@@ -16,3 +16,19 @@ value to `--layout-json`. Copy
 `frontend/apps/web/.env.local` and set the executable path. The endpoint returns
 the CLI standard output, or an explicit error if the executable is missing or
 fails.
+
+## C++ schematic CLI
+
+Build and test the core from the repository root with:
+
+```sh
+cmake -S core -B core/build
+cmake --build core/build
+ctest --test-dir core/build --output-on-failure
+```
+
+The `factory_cli --layout-json <json>` command validates the versioned frontend
+schematic and parses it into `factory::schematic`. The kernel execution path is
+not wired yet, so a valid schematic currently exits with status `3` and reports
+that simulation execution is not implemented; it does not claim a simulation
+completed.
