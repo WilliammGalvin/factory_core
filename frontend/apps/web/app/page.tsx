@@ -1,10 +1,12 @@
-import { version } from "@orbit/sim-view";
+import { SimulationFrame } from "../components/simulation/simulation-frame";
 
 export default function Page() {
   return (
-    <main style={{ padding: 24 }}>
-      <h1>sim-view test</h1>
-      <p>library version: {version}</p>
+    <main className="flex h-screen w-screen flex-col overflow-hidden bg-white p-6 font-mono text-neutral-900">
+      <h1 className="mb-4 text-center text-xl">Factory Simulation Test</h1>
+      <div className="min-h-0 flex-1">
+        <SimulationFrame />
+      </div>
     </main>
   );
 }
