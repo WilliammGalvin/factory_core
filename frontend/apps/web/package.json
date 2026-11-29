@@ -8,9 +8,7 @@
     "start": "next start"
   },
   "dependencies": {
-    "@orbit/sim-view": "workspace:*",
-    "@radix-ui/react-tooltip": "^1.4.1",
-    "lucide-react": "^1.83.0",
+    "@orbit/simulation-ui": "workspace:*",
     "next": "^16.4.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

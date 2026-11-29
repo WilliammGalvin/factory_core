@@ -1,0 +1,6 @@
+.DS_Store
+*.log
+*.tsbuildinfo
+.env.local
+.env.*.local
+coverage/

@@ -91,6 +91,8 @@ func TestParseEventStream(t *testing.T) {
 		`{"seq":0,"time":0,"type":"unknown","payload":{}}`,
 		`{"seq":1,"time":0,"type":"order_cancelled","payload":{"order":"o-1"}}` + "\n" +
 			`{"seq":1,"time":0,"type":"order_cancelled","payload":{"order":"o-1"}}`,
+		`{"seq":0,"time":2,"type":"order_cancelled","payload":{"order":"o-1"}}` + "\n" +
+			`{"seq":1,"time":1,"type":"order_cancelled","payload":{"order":"o-2"}}`,
 		`{"seq":0,"time":0,"type":"order_cancelled","payload":{"order":"o-1","extra":true}}`,
 		`{"seq":0,"time":0,"type":"order_cancelled","payload":{"order":"o-1"},"extra":true}`,
 	}

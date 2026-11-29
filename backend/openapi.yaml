@@ -3,15 +3,14 @@ info:
   title: Factory Simulation Runner API
   version: 1.0.0
   description: |
-    Submit the current frontend grid schematic to the Go middleware API. The
-    browser calls it directly when `NEXT_PUBLIC_FACTORY_GO_API_URL` is set;
-    otherwise the Next.js route proxies the same-origin request. The Go service
-    launches the configured simulator CLI with `--layout-stdin` and
+    Submit the current frontend grid schematic directly to the Go middleware
+    API. The Next.js app is a demo client and does not proxy or execute runs.
+    The Go service launches the configured simulator CLI with `--layout-stdin` and
     sends the compact schematic JSON through stdin. On success, the CLI writes
     one simulation event per line to stdout as NDJSON; diagnostics belong on
     stderr.
-    Configure `FACTORY_ALLOWED_ORIGIN` and `FACTORY_SIMULATOR_CLI` in the Go
-    service environment.
+    Configure `NEXT_PUBLIC_FACTORY_GO_API_URL` in the demo app and
+    `FACTORY_ALLOWED_ORIGIN` and `FACTORY_SIMULATOR_CLI` in the Go service.
 servers:
   - url: /
 paths:
@@ -57,12 +56,6 @@ paths:
                 $ref: "#/components/schemas/ApiError"
         "503":
           description: The simulator CLI path is not configured in Go.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ApiError"
-        "502":
-          description: The Next.js proxy cannot reach the Go middleware API.
           content:
             application/json:
               schema:

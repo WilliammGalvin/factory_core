@@ -5,11 +5,12 @@ Contains the frontend and C++ simulation core.
 ## Frontend run API
 
 The frontend schematic format and `POST /api/v1/runs` contract are defined in
-[frontend/apps/web/openapi.yaml](frontend/apps/web/openapi.yaml). Run requests
-flow from the browser through the same-origin Next.js route to the Go API, which
-validates the schematic and launches the C++ CLI without a shell. Go passes
-the JSON to the CLI over stdin so larger valid schematics do not hit operating
-system command-line argument limits.
+[backend/openapi.yaml](backend/openapi.yaml). Run requests
+flow from the demo UI directly to the Go API, which validates the schematic and
+launches the C++ CLI without a shell. Go passes the JSON to the CLI over stdin
+so larger valid schematics do not hit operating system command-line argument
+limits. The Next.js app contains only the demo shell; reusable simulation
+components live in `@orbit/simulation-ui`.
 
 Set `FACTORY_SIMULATOR_CLI` to the absolute path of `factory_cli` and optionally
 set `FACTORY_API_ADDR` (defaults to `:8080`) and `FACTORY_ALLOWED_ORIGIN`
@@ -22,19 +23,19 @@ go run .
 ```
 
 Set `NEXT_PUBLIC_FACTORY_GO_API_URL` in the frontend environment to the Go API
-base URL (the example uses `http://127.0.0.1:8080`). The browser then calls the
-Go API directly, with CORS restricted to `FACTORY_ALLOWED_ORIGIN`. The provided
+base URL (the example uses `http://127.0.0.1:8080`). The browser calls the Go
+API directly, with CORS restricted to `FACTORY_ALLOWED_ORIGIN`. The provided
 [frontend/apps/web/.env.example](frontend/apps/web/.env.example) can be copied
-to `frontend/apps/web/.env.local`. If the public URL is unset, the Next.js
-same-origin route proxies to Go; configure `FACTORY_GO_API_URL` on the Next.js
-server for that deployment.
+to `frontend/apps/web/.env.local`.
 
 The CLI writes one simulation event per stdout NDJSON line, with `seq`,
 simulation `time`, event `type`, and a type-specific `payload`; diagnostics
 belong on stderr. Go validates the complete stream and returns it as an
-`events` array for the frontend timeline. Until the simulation runner is
-implemented, the CLI validates the schematic, exits successfully, and emits no
-events; the frontend reports that no events are available yet.
+`events` array for the frontend timeline. The frontend library validates that
+response and provides a playback state model; its UI supports play/pause,
+restart, seeking, and 0.25x–4x speed. At 1x, playback advances 10 simulation
+ticks per real second. Until the simulation runner is implemented, the CLI
+validates the schematic, exits successfully, and emits no events.
 
 ## C++ schematic CLI
 

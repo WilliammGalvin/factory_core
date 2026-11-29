@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  advancePlayback,
+  createPlaybackState,
+  getPlayedEvents,
   isSimulationEvent,
   parseSimulationEventStream,
+  parseSimulationRunResult,
+  seekPlayback,
+  setPlaybackPlaying,
+  setPlaybackSpeed,
 } from "../src/run-events";
 
 describe("simulation event contract", () => {
@@ -96,5 +103,124 @@ describe("simulation event contract", () => {
     expect(() =>
       parseSimulationEventStream(`${JSON.stringify(event)}\n${JSON.stringify(event)}`),
     ).toThrow("sequence is not increasing on line 2");
+  });
+
+  it("parses API results and rejects invalid event ordering", () => {
+    const first = {
+      seq: 1,
+      time: 10,
+      type: "order_cancelled",
+      payload: { order: "order-1" },
+    };
+    const second = {
+      seq: 2,
+      time: 20,
+      type: "order_cancelled",
+      payload: { order: "order-2" },
+    };
+
+    expect(parseSimulationRunResult({ status: "completed", events: [first] }))
+      .toEqual({ status: "completed", events: [first] });
+    expect(parseSimulationRunResult({ status: "completed", events: [] }).events)
+      .toEqual([]);
+    expect(() =>
+      parseSimulationRunResult({ status: "failed", events: [] }),
+    ).toThrow("invalid response");
+    expect(() =>
+      parseSimulationRunResult({
+        status: "completed",
+        events: [second, first],
+      }),
+    ).toThrow("ordered by sequence");
+    expect(() =>
+      parseSimulationRunResult({
+        status: "completed",
+        events: [
+          { ...first, seq: 1, time: 20 },
+          { ...second, seq: 2, time: 10 },
+        ],
+      }),
+    ).toThrow("ordered by time");
+  });
+
+  it("advances playback by simulation time and stops at the last event", () => {
+    const events = [
+      {
+        seq: 0,
+        time: 10,
+        type: "order_cancelled",
+        payload: { order: "order-1" },
+      },
+      {
+        seq: 1,
+        time: 20,
+        type: "order_cancelled",
+        payload: { order: "order-2" },
+      },
+      {
+        seq: 2,
+        time: 30,
+        type: "order_cancelled",
+        payload: { order: "order-3" },
+      },
+    ] as const;
+    let playback = createPlaybackState([...events]);
+    expect(playback.currentTime).toBe(0);
+    expect(playback.eventIndex).toBe(0);
+
+    playback = setPlaybackSpeed(playback, 2);
+    playback = setPlaybackPlaying(playback, true);
+    playback = advancePlayback(playback, 1000);
+    expect(playback.currentTime).toBe(20);
+    expect(playback.eventIndex).toBe(2);
+    expect(playback.isPlaying).toBe(true);
+
+    playback = advancePlayback(playback, 1000);
+    expect(playback.currentTime).toBe(30);
+    expect(playback.eventIndex).toBe(3);
+    expect(playback.isPlaying).toBe(false);
+  });
+
+  it("seeks, pauses, and restarts playback safely", () => {
+    const events = [
+      {
+        seq: 0,
+        time: 10,
+        type: "order_cancelled",
+        payload: { order: "order-1" },
+      },
+      {
+        seq: 1,
+        time: 20,
+        type: "order_cancelled",
+        payload: { order: "order-2" },
+      },
+    ] as const;
+    const playback = createPlaybackState([...events]);
+    const sought = seekPlayback(playback, 15);
+    expect(sought.currentTime).toBe(15);
+    expect(sought.eventIndex).toBe(1);
+    expect(sought.isPlaying).toBe(false);
+
+    const end = seekPlayback(sought, 100);
+    expect(end.currentTime).toBe(20);
+    expect(end.eventIndex).toBe(2);
+    const restarted = setPlaybackPlaying(end, true);
+    expect(restarted.currentTime).toBe(0);
+    expect(restarted.isPlaying).toBe(true);
+    expect(() => setPlaybackSpeed(restarted, 3)).toThrow(
+      "Unsupported playback speed",
+    );
+    expect(() => seekPlayback(playback, Number.NaN)).toThrow(
+      "Playback time must be finite",
+    );
+  });
+
+  it("keeps an empty run paused with no replayed events", () => {
+    const playback = createPlaybackState([]);
+    expect(playback.eventIndex).toBe(0);
+    expect(getPlayedEvents(playback)).toEqual([]);
+    expect(setPlaybackPlaying(playback, true).isPlaying).toBe(false);
+    expect(advancePlayback(playback, 1000)).toEqual(playback);
   });
 });

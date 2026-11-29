@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import "./globals.css";
-import { TooltipProvider } from "../components/ui/tooltip";
+import { TooltipProvider } from "@orbit/simulation-ui";
 
 export const metadata = { title: "Factory Simulation" };
 

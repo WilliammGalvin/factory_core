@@ -2,20 +2,26 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  advancePlayback,
   connectBlocks,
+  createPlaybackState,
   createSimulationModel,
   createSchematic,
   deleteBlock,
   deleteWire,
-  isSimulationEvent,
+  getPlaybackStartTime,
+  parseSimulationRunResult,
   moveBlock,
   placeBlock,
   restoreBlock,
   reverseWire,
   SimulationState,
+  seekPlayback,
+  setPlaybackPlaying,
+  setPlaybackSpeed,
   updateBlockConfig,
   type SimulationBlock,
-  type SimulationEvent,
+  type SimulationPlaybackState,
   type SimulationWire,
   type GridPosition,
 } from "@orbit/sim-view";
@@ -38,26 +44,19 @@ type BlockUndoAction =
       wires: SimulationWire[];
     };
 
-function isRunResult(
-  value: unknown,
-): value is { status: "completed"; events: SimulationEvent[] } {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "status" in value &&
-    value.status === "completed" &&
-    "events" in value &&
-    Array.isArray(value.events) &&
-    value.events.every(isSimulationEvent)
-  );
+export interface SimulationDemoProps {
+  runEndpoint?: string;
 }
 
-export function SimulationDemo() {
+export function SimulationDemo({
+  runEndpoint = "/api/v1/runs",
+}: SimulationDemoProps) {
   const [state, setState] = useState(SimulationState.Edit);
   const [model, setModel] = useState(createSimulationModel);
   const modelRef = useRef(model);
   const runRequestInFlight = useRef(false);
   const [runFeedback, setRunFeedback] = useState<RunFeedback | null>(null);
+  const [playback, setPlayback] = useState<SimulationPlaybackState | null>(null);
   const blockUndoStack = useRef<BlockUndoAction[]>([]);
   const [pendingSourceId, setPendingSourceId] = useState<string | null>(null);
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
@@ -75,6 +74,25 @@ export function SimulationDemo() {
     movingBlockId || hoveredBlockId
       ? undefined
       : model.wires.find((wire) => wire.id === selectedWireId);
+
+  useEffect(() => {
+    if (!playback?.isPlaying) {
+      return;
+    }
+
+    let previousFrame = performance.now();
+    const timer = window.setInterval(() => {
+      const currentFrame = performance.now();
+      const elapsedMilliseconds = currentFrame - previousFrame;
+      previousFrame = currentFrame;
+      setPlayback((current) =>
+        current ? advancePlayback(current, elapsedMilliseconds) : current,
+      );
+    }, 50);
+
+    return () => window.clearInterval(timer);
+  }, [playback?.isPlaying]);
+
   const wireFromBlock = inspectedWire
     ? model.blocks.find((block) => block.id === inspectedWire.from)
     : undefined;
@@ -295,13 +313,10 @@ export function SimulationDemo() {
     }
 
     runRequestInFlight.current = true;
+    setPlayback(null);
     setRunFeedback({ status: "submitting", message: "Submitting schematic…" });
 
     try {
-      const apiBaseUrl = process.env.NEXT_PUBLIC_FACTORY_GO_API_URL;
-      const runEndpoint = apiBaseUrl
-        ? new URL("/api/v1/runs", apiBaseUrl).toString()
-        : "/api/v1/runs";
       const response = await fetch(runEndpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -320,15 +335,13 @@ export function SimulationDemo() {
         throw new Error(message);
       }
 
-      if (!isRunResult(result)) {
-        throw new Error("Run endpoint returned an invalid response.");
-      }
+      const runResult = parseSimulationRunResult(result);
 
       setRunFeedback({
         status: "completed",
-        message: "Request completed; simulation events are not produced yet.",
-        events: result.events,
+        message: "Run response received.",
       });
+      setPlayback(createPlaybackState(runResult.events));
     } catch (error) {
       setRunFeedback({
         status: "error",
@@ -426,6 +439,29 @@ export function SimulationDemo() {
       <SimulationModeControl
         state={state}
         runFeedback={runFeedback}
+        playback={playback}
+        onPlaybackToggle={() =>
+          setPlayback((current) =>
+            current
+              ? setPlaybackPlaying(current, !current.isPlaying)
+              : current,
+          )
+        }
+        onPlaybackSeek={(time) =>
+          setPlayback((current) => (current ? seekPlayback(current, time) : current))
+        }
+        onPlaybackRestart={() =>
+          setPlayback((current) =>
+            current
+              ? seekPlayback(current, getPlaybackStartTime(current))
+              : current,
+          )
+        }
+        onPlaybackSpeedChange={(speed) =>
+          setPlayback((current) =>
+            current ? setPlaybackSpeed(current, speed) : current,
+          )
+        }
         onStateChange={handleModeChange}
       />
     </SimulationFrame>

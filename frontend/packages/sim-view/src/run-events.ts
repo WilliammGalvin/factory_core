@@ -50,6 +50,23 @@ export type SimulationEvent =
       { buffer: string; item: string; shortfall: number }
     >;
 
+export interface SimulationRunResult {
+  status: "completed";
+  events: SimulationEvent[];
+}
+
+export interface SimulationPlaybackState {
+  events: SimulationEvent[];
+  currentTime: number;
+  eventIndex: number;
+  isPlaying: boolean;
+  speed: number;
+}
+
+export const PLAYBACK_SPEEDS = [0.25, 0.5, 1, 2, 4] as const;
+export const DEFAULT_PLAYBACK_SPEED = 1;
+export const PLAYBACK_TICKS_PER_SECOND = 10;
+
 const EVENT_PAYLOAD_KEYS = {
   order_released: ["order", "product", "quantity"],
   order_completed: ["order", "quantity", "late"],
@@ -130,6 +147,157 @@ export function isSimulationEvent(value: unknown): value is SimulationEvent {
     typeof value.type === "string" &&
     isValidPayload(value.type, value.payload)
   );
+}
+
+export function parseSimulationRunResult(
+  value: unknown,
+): SimulationRunResult {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ["status", "events"]) ||
+    value.status !== "completed" ||
+    !Array.isArray(value.events) ||
+    !value.events.every(isSimulationEvent)
+  ) {
+    throw new Error("Run endpoint returned an invalid response.");
+  }
+
+  assertOrderedEvents(value.events);
+
+  return {
+    status: "completed",
+    events: [...value.events],
+  };
+}
+
+export function createPlaybackState(
+  events: readonly SimulationEvent[],
+): SimulationPlaybackState {
+  assertOrderedEvents(events);
+  const firstTime = Math.min(0, events[0]?.time ?? 0);
+  return {
+    events: [...events],
+    currentTime: firstTime,
+    eventIndex: getEventIndex(events, firstTime),
+    isPlaying: false,
+    speed: DEFAULT_PLAYBACK_SPEED,
+  };
+}
+
+export function getPlaybackStartTime(
+  state: SimulationPlaybackState,
+): number {
+  return Math.min(0, state.events[0]?.time ?? 0);
+}
+
+export function getPlaybackEndTime(
+  state: SimulationPlaybackState,
+): number {
+  return state.events[state.events.length - 1]?.time ?? 0;
+}
+
+export function seekPlayback(
+  state: SimulationPlaybackState,
+  time: number,
+): SimulationPlaybackState {
+  if (!Number.isFinite(time)) {
+    throw new RangeError("Playback time must be finite.");
+  }
+  const start = getPlaybackStartTime(state);
+  const end = getPlaybackEndTime(state);
+  const currentTime = Math.min(end, Math.max(start, time));
+  return {
+    ...state,
+    currentTime,
+    eventIndex: getEventIndex(state.events, currentTime),
+    isPlaying: false,
+  };
+}
+
+export function setPlaybackPlaying(
+  state: SimulationPlaybackState,
+  isPlaying: boolean,
+): SimulationPlaybackState {
+  if (state.events.length === 0) {
+    return { ...state, isPlaying: false };
+  }
+  if (isPlaying && state.currentTime >= getPlaybackEndTime(state)) {
+    const restarted = seekPlayback(state, getPlaybackStartTime(state));
+    return { ...restarted, isPlaying: true };
+  }
+  return { ...state, isPlaying };
+}
+
+export function setPlaybackSpeed(
+  state: SimulationPlaybackState,
+  speed: number,
+): SimulationPlaybackState {
+  if (!PLAYBACK_SPEEDS.some((availableSpeed) => availableSpeed === speed)) {
+    throw new RangeError(`Unsupported playback speed: ${speed}`);
+  }
+  return { ...state, speed };
+}
+
+export function advancePlayback(
+  state: SimulationPlaybackState,
+  elapsedMilliseconds: number,
+): SimulationPlaybackState {
+  if (!state.isPlaying || state.events.length === 0) {
+    return state;
+  }
+  if (!Number.isFinite(elapsedMilliseconds) || elapsedMilliseconds <= 0) {
+    return state;
+  }
+
+  const end = getPlaybackEndTime(state);
+  const currentTime = Math.min(
+    end,
+    state.currentTime +
+      (elapsedMilliseconds / 1000) *
+        PLAYBACK_TICKS_PER_SECOND *
+        state.speed,
+  );
+  const finished = currentTime >= end;
+  return {
+    ...state,
+    currentTime,
+    eventIndex: getEventIndex(state.events, currentTime),
+    isPlaying: finished ? false : state.isPlaying,
+  };
+}
+
+export function getPlayedEvents(
+  state: SimulationPlaybackState,
+): SimulationEvent[] {
+  return state.events.slice(0, state.eventIndex);
+}
+
+function getEventIndex(
+  events: readonly SimulationEvent[],
+  time: number,
+): number {
+  let low = 0;
+  let high = events.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (events[middle].time <= time) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low;
+}
+
+function assertOrderedEvents(events: readonly SimulationEvent[]): void {
+  for (let index = 1; index < events.length; index += 1) {
+    if (events[index].seq <= events[index - 1].seq) {
+      throw new Error("Simulation events must be ordered by sequence.");
+    }
+    if (events[index].time < events[index - 1].time) {
+      throw new Error("Simulation events must be ordered by time.");
+    }
+  }
 }
 
 export function parseSimulationEventStream(output: string): SimulationEvent[] {

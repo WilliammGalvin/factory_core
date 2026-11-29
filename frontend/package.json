@@ -3,12 +3,17 @@
   "version": "0.0.1",
   "private": true,
   "scripts": {
-    "dev": "pnpm --filter @orbit/sim-view build && pnpm --parallel --filter @orbit/sim-view --filter web dev",
-    "dev:web": "pnpm --filter @orbit/sim-view build && pnpm --filter web dev",
+    "dev": "pnpm --filter @orbit/sim-view build && pnpm --filter @orbit/simulation-ui build && pnpm --parallel --filter @orbit/sim-view --filter @orbit/simulation-ui --filter web dev",
+    "dev:web": "pnpm --filter @orbit/sim-view build && pnpm --filter @orbit/simulation-ui build && pnpm --filter web dev",
     "dev:sim-view": "pnpm --filter @orbit/sim-view dev",
     "build": "pnpm -r build",
-    "build:web": "pnpm --filter @orbit/sim-view build && pnpm --filter web build",
+    "build:web": "pnpm --filter @orbit/sim-view build && pnpm --filter @orbit/simulation-ui build && pnpm --filter web build",
     "build:sim-view": "pnpm --filter @orbit/sim-view build",
+    "build:simulation-ui": "pnpm --filter @orbit/sim-view build && pnpm --filter @orbit/simulation-ui build",
+    "dev:simulation-ui": "pnpm --filter @orbit/sim-view build && pnpm --filter @orbit/simulation-ui dev",
+    "test": "pnpm --filter @orbit/sim-view test",
+    "typecheck": "pnpm --filter @orbit/sim-view typecheck && pnpm --filter @orbit/simulation-ui typecheck && pnpm --filter web exec tsc --noEmit",
+    "clean": "pnpm --filter @orbit/sim-view exec rm -rf dist && pnpm --filter @orbit/simulation-ui exec rm -rf dist && rm -rf apps/web/.next apps/web/tsconfig.tsbuildinfo",
     "start": "pnpm --filter web start"
   },
   "devEngines": {

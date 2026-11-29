@@ -404,6 +404,7 @@ func parseEventStream(data []byte) ([]json.RawMessage, error) {
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 4096), maxOutputBytes)
 	var previousSequence int64 = -1
+	var previousTime int64
 	lineNumber := 0
 
 	for scanner.Scan() {
@@ -434,11 +435,15 @@ func parseEventStream(data []byte) ([]json.RawMessage, error) {
 		if sequence <= previousSequence {
 			return nil, fmt.Errorf("event sequence is not increasing on line %d", lineNumber)
 		}
+		if len(events) > 0 && eventTime < previousTime {
+			return nil, fmt.Errorf("event time is decreasing on line %d", lineNumber)
+		}
 		if err := validateEventPayload(eventType, record["payload"]); err != nil {
 			return nil, fmt.Errorf("invalid event payload on line %d: %w", lineNumber, err)
 		}
 
 		previousSequence = sequence
+		previousTime = eventTime
 		events = append(events, append(json.RawMessage(nil), line...))
 	}
 	if err := scanner.Err(); err != nil {
