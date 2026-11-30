@@ -1,9 +1,21 @@
 import { useEffect, useState } from "react";
-import { Activity, Box, Move, Settings2, Trash2, X } from "lucide-react";
+import {
+  Activity,
+  BookmarkPlus,
+  Box,
+  Copy,
+  Move,
+  Settings2,
+  Trash2,
+  X,
+} from "lucide-react";
 import type {
+  BlockType,
+  FactoryPartType,
   SimulationBlock,
   SimulationBlockConfig,
 } from "@orbit/sim-view";
+import { createFactoryPart } from "@orbit/sim-view";
 import {
   Tooltip,
   TooltipContent,
@@ -31,6 +43,18 @@ export interface BlockInspectorProps {
   onSelectBlock(blockId: string): void;
   onSelectWire(wireId: string): void;
   onMoveModeChange(enabled: boolean): void;
+  onCopy(): void;
+  onSaveTemplate(): void;
+}
+
+function isBlockType(value: string): value is BlockType | "custom" {
+  return (
+    value === "custom" ||
+    value === "source" ||
+    value === "assembler" ||
+    value === "buffer" ||
+    value === "destination"
+  );
 }
 
 export function BlockInspector({
@@ -46,8 +70,32 @@ export function BlockInspector({
   onSelectBlock,
   onSelectWire,
   onMoveModeChange,
+  onCopy,
+  onSaveTemplate,
 }: BlockInspectorProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const selectedType: BlockType | "custom" =
+    !block || block.config.parts.length !== 1
+      ? "custom"
+      : block.config.parts[0].type === "processor"
+        ? "assembler"
+        : block.config.parts[0].type === "sink"
+          ? "destination"
+          : block.config.parts[0].type;
+
+  function changeBlockType(type: BlockType | "custom") {
+    if (type === "custom") {
+      onChange?.({ parts: [] });
+      return;
+    }
+    const partType: FactoryPartType =
+      type === "assembler"
+        ? "processor"
+        : type === "destination"
+          ? "sink"
+          : type;
+    onChange?.({ parts: [createFactoryPart(partType)] });
+  }
 
   useEffect(() => {
     setConfirmDelete(false);
@@ -123,12 +171,12 @@ export function BlockInspector({
                 {connectedConnections.map((connection) => (
                   <li
                     key={connection.wireId}
-                    className="flex flex-wrap items-center gap-x-1"
+                    className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-x-1"
                   >
                     <button
                       type="button"
                       onClick={() => onSelectWire(connection.wireId)}
-                      className="text-left text-neutral-500 underline decoration-neutral-300 underline-offset-2 hover:text-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                      className="min-w-0 truncate text-left text-neutral-500 underline decoration-neutral-300 underline-offset-2 hover:text-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
                     >
                       {connection.fromName} → {connection.toName}
                     </button>
@@ -138,7 +186,7 @@ export function BlockInspector({
                       onClick={() =>
                         onSelectBlock(connection.connectedBlockId)
                       }
-                      className="text-left font-medium text-neutral-700 underline decoration-neutral-300 underline-offset-2 hover:text-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                      className="min-w-0 truncate text-right font-medium text-neutral-700 underline decoration-neutral-300 underline-offset-2 hover:text-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
                     >
                       {connection.connectedBlockName}
                     </button>
@@ -164,6 +212,27 @@ export function BlockInspector({
                 Switch to Edit mode to change configuration.
               </p>
             )}
+            <label className="mb-3 block text-xs font-medium text-neutral-700">
+              Machine type
+              <select
+                aria-label="Machine type"
+                value={selectedType}
+                disabled={!editable}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  if (isBlockType(value)) {
+                    changeBlockType(value);
+                  }
+                }}
+                className="mt-1.5 block h-9 w-full rounded-md border border-neutral-200 bg-white px-2.5 text-sm text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-neutral-50 disabled:text-neutral-500"
+              >
+                <option value="custom">Custom / multi-part</option>
+                <option value="source">Source — produces materials</option>
+                <option value="assembler">Assembler — transforms materials</option>
+                <option value="buffer">Buffer — stores materials</option>
+                <option value="destination">Destination — consumes products</option>
+              </select>
+            </label>
             <label className="mb-3 block text-xs font-medium text-neutral-700">
               Name
               <input
@@ -204,9 +273,37 @@ export function BlockInspector({
             </label>
             </section>
           </div>
-          {editable && (
+          {(
             <footer className="mt-auto flex min-h-14 shrink-0 items-center justify-end gap-2 border-t border-neutral-100 px-4 py-2">
-              {confirmDelete ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="Copy block"
+                    onClick={onCopy}
+                    className="flex h-9 w-9 items-center justify-center rounded-lg border border-transparent text-neutral-500 transition-colors hover:border-neutral-200 hover:bg-neutral-50 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                  >
+                    <Copy aria-hidden="true" size={16} />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="left">Copy block (Ctrl+C)</TooltipContent>
+              </Tooltip>
+              {editable && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      aria-label="Save block configuration"
+                      onClick={onSaveTemplate}
+                      className="flex h-9 w-9 items-center justify-center rounded-lg border border-transparent text-neutral-500 transition-colors hover:border-neutral-200 hover:bg-neutral-50 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                    >
+                      <BookmarkPlus aria-hidden="true" size={16} />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="left">Save as reusable block</TooltipContent>
+                </Tooltip>
+              )}
+              {editable && confirmDelete ? (
                 <div
                   role="group"
                   aria-label="Confirm block deletion"
@@ -232,7 +329,7 @@ export function BlockInspector({
                     </button>
                   </div>
                 </div>
-              ) : (
+              ) : editable ? (
                 <>
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -270,7 +367,7 @@ export function BlockInspector({
                     <TooltipContent side="left">Delete block</TooltipContent>
                   </Tooltip>
                 </>
-              )}
+              ) : null}
             </footer>
           )}
         </>

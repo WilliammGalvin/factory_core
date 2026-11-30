@@ -8,7 +8,8 @@ info:
     The Go service launches the configured simulator CLI with `--layout-stdin` and
     sends the compact schematic JSON through stdin. On success, the CLI writes
     one simulation event per line to stdout as NDJSON; diagnostics belong on
-    stderr.
+    stderr. If the CLI emits no events, the Go service returns a deterministic
+    sample production cycle for frontend playback.
     Configure `NEXT_PUBLIC_FACTORY_GO_API_URL` in the demo app and
     `FACTORY_ALLOWED_ORIGIN` and `FACTORY_SIMULATOR_CLI` in the Go service.
 servers:
@@ -31,7 +32,7 @@ paths:
                   $ref: "#/components/schemas/Schematic"
       responses:
         "200":
-          description: The simulator CLI completed successfully.
+          description: The simulator CLI completed successfully and events are available for playback.
           content:
             application/json:
               schema:
@@ -60,8 +61,74 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiError"
+  /api/v1/verify:
+    post:
+      operationId: verifySchematic
+      summary: Verify a schematic
+      description: Runs the configured simulator CLI with --verify and returns material-flow diagnostics.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [schematic]
+              properties:
+                schematic:
+                  $ref: "#/components/schemas/Schematic"
+      responses:
+        "200":
+          description: The schematic passed verification.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerificationResult"
+        "400":
+          description: The request does not match the schematic format.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "422":
+          description: The schematic failed material-flow verification.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerificationResult"
+        "413":
+          description: The request body exceeds the middleware size limit.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "500":
+          description: The simulator CLI failed while verifying the schematic.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "503":
+          description: The simulator CLI path is not configured in Go.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
 components:
   schemas:
+    VerificationResult:
+      type: object
+      additionalProperties: false
+      required: [valid]
+      properties:
+        valid:
+          type: boolean
+        message:
+          type: string
+        errors:
+          type: array
+          items:
+            type: string
     Schematic:
       type: object
       additionalProperties: false
@@ -126,6 +193,63 @@ components:
               minimum: 0
             enabled:
               type: boolean
+            parts:
+              type: array
+              description: Functional parts attached to this block; part types must be unique. Omitted parts default to an empty list.
+              items:
+                $ref: "#/components/schemas/FactoryPart"
+    FactoryPart:
+      oneOf:
+        - $ref: "#/components/schemas/SourcePart"
+        - $ref: "#/components/schemas/ProcessorPart"
+        - $ref: "#/components/schemas/BufferPart"
+        - $ref: "#/components/schemas/SinkPart"
+      discriminator:
+        propertyName: type
+        mapping:
+          source: "#/components/schemas/SourcePart"
+          processor: "#/components/schemas/ProcessorPart"
+          buffer: "#/components/schemas/BufferPart"
+          sink: "#/components/schemas/SinkPart"
+    SourcePart:
+      type: object
+      additionalProperties: false
+      required: [type, item, quantityPerCycle, intervalTicks]
+      properties:
+        type: { type: string, const: source }
+        item: { type: string, minLength: 1 }
+        quantityPerCycle: { type: integer, minimum: 1 }
+        intervalTicks: { type: integer, minimum: 1 }
+    ProcessorPart:
+      type: object
+      additionalProperties: false
+      required: [type, inputItem, outputItem, processingTicks, scrapPercent]
+      properties:
+        type: { type: string, const: processor }
+        inputItem: { type: string, minLength: 1 }
+        outputItem: { type: string, minLength: 1 }
+        processingTicks: { type: integer, minimum: 1 }
+        scrapPercent: { type: number, minimum: 0, maximum: 100 }
+    BufferPart:
+      type: object
+      additionalProperties: false
+      required: [type, item, capacity, initialStock]
+      properties:
+        type: { type: string, const: buffer }
+        item: { type: string, minLength: 1 }
+        capacity: { type: integer, minimum: 1 }
+        initialStock:
+          type: integer
+          minimum: 0
+          description: Must not exceed capacity.
+    SinkPart:
+      type: object
+      additionalProperties: false
+      required: [type, item, quantityPerCycle]
+      properties:
+        type: { type: string, const: sink }
+        item: { type: string, minLength: 1 }
+        quantityPerCycle: { type: integer, minimum: 1 }
     Connection:
       type: object
       additionalProperties: false
@@ -141,6 +265,11 @@ components:
         to:
           type: string
           minLength: 1
+        delayTicks:
+          type: integer
+          minimum: 1
+          default: 1
+          description: Number of simulation ticks required to transport items.
     RunResult:
       type: object
       additionalProperties: false
@@ -151,7 +280,7 @@ components:
           const: completed
         events:
           type: array
-          description: Ordered simulation events collected from CLI stdout.
+          description: Ordered simulation events from CLI stdout, or sample events if the CLI output is empty.
           items:
             $ref: "#/components/schemas/SimulationEvent"
     SimulationEvent:

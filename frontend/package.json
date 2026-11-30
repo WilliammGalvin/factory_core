@@ -12,7 +12,7 @@
     "build:simulation-ui": "pnpm --filter @orbit/sim-view build && pnpm --filter @orbit/simulation-ui build",
     "dev:simulation-ui": "pnpm --filter @orbit/sim-view build && pnpm --filter @orbit/simulation-ui dev",
     "test": "pnpm --filter @orbit/sim-view test",
-    "typecheck": "pnpm --filter @orbit/sim-view typecheck && pnpm --filter @orbit/simulation-ui typecheck && pnpm --filter web exec tsc --noEmit",
+    "typecheck": "pnpm --filter @orbit/sim-view build && pnpm --filter @orbit/simulation-ui build && pnpm --filter @orbit/sim-view typecheck && pnpm --filter @orbit/simulation-ui typecheck && pnpm --filter web exec tsc --noEmit",
     "clean": "pnpm --filter @orbit/sim-view exec rm -rf dist && pnpm --filter @orbit/simulation-ui exec rm -rf dist && rm -rf apps/web/.next apps/web/tsconfig.tsbuildinfo",
     "start": "pnpm --filter web start"
   },

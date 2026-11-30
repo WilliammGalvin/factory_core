@@ -1,5 +1,5 @@
 import { GRID_CELLS_PER_AXIS } from "./grid";
-import type { SimulationModel } from "./simulation-model";
+import type { FactoryPart, SimulationModel } from "./simulation-model";
 
 export interface Schematic {
   schemaVersion: "1.0";
@@ -18,12 +18,14 @@ export interface Schematic {
     config: {
       capacityPerMinute: number;
       enabled: boolean;
+      parts: FactoryPart[];
     };
   }>;
   connections: Array<{
     id: string;
     from: string;
     to: string;
+    delayTicks: number;
   }>;
 }
 
@@ -45,12 +47,14 @@ export function createSchematic(model: SimulationModel): Schematic {
       config: {
         capacityPerMinute: block.config.capacityPerMinute,
         enabled: block.config.enabled,
+        parts: block.config.parts,
       },
     })),
     connections: model.wires.map((wire) => ({
       id: wire.id,
       from: wire.from,
       to: wire.to,
+      delayTicks: wire.delayTicks,
     })),
   };
 }

@@ -1,4 +1,4 @@
-add_library(factory_core STATIC simulator.cpp serialize.cpp schematic.cpp)
+add_library(factory_core STATIC simulator.cpp serialize.cpp schematic.cpp verify.cpp)
 add_library(factory::core ALIAS factory_core)
 
 target_link_libraries(factory_core

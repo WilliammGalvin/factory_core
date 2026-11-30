@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { createGrid, pointToPosition, positionToPoint } from "../src/grid";
 import {
   connectBlocks,
+  createBlockConfigForType,
+  createDemoSimulationModel,
   createSimulationModel,
   deleteBlock,
   deleteWire,
@@ -10,8 +12,15 @@ import {
   restoreBlock,
   reverseWire,
   updateBlockConfig,
+  updateWireDelay,
+  getBlockType,
+  type FactoryPart,
 } from "../src/simulation-model";
 import { createSchematic } from "../src/schematic";
+import {
+  parseEditorStorage,
+  serializeEditorStorage,
+} from "../src/editor-storage";
 
 describe("grid positions", () => {
   it("converts between cells and their centered grid points", () => {
@@ -29,6 +38,84 @@ describe("grid positions", () => {
 });
 
 describe("simulation model", () => {
+  it("creates a connected sample production line", () => {
+    const model = createDemoSimulationModel();
+
+    expect(model.blocks.map((block) => block.config.name)).toEqual([
+      "Metal Source",
+      "Assembler",
+      "Product Destination",
+    ]);
+    expect(model.wires).toEqual([
+      { id: "source-to-assembler", from: "source", to: "assembler", delayTicks: 2 },
+      { id: "assembler-to-destination", from: "assembler", to: "destination", delayTicks: 3 },
+    ]);
+    expect(model.blocks.every((block) => block.config.enabled)).toBe(true);
+    expect(
+      model.blocks.map((block) =>
+        block.config.parts.map(({ type }) => type),
+      ),
+    ).toEqual([["source"], ["processor"], ["sink"]]);
+    expect(
+      model.blocks.map((block) => block.config.parts[0]),
+    ).toEqual([
+      {
+        type: "source",
+        item: "metal-blank",
+        quantityPerCycle: 2,
+        intervalTicks: 8,
+      },
+      {
+        type: "processor",
+        inputItem: "metal-blank",
+        outputItem: "finished-widget",
+        processingTicks: 8,
+        scrapPercent: 0,
+      },
+      { type: "sink", item: "finished-widget", quantityPerCycle: 1 },
+    ]);
+    expect(createSchematic(model).blocks[0].config.parts).toEqual(
+      model.blocks[0].config.parts,
+    );
+    expect(createSchematic(model).connections[0].delayTicks).toBe(2);
+  });
+
+  it("accepts multiple valid parts and rejects duplicates or invalid settings", () => {
+    const model = placeBlock(createSimulationModel(), "block-1", {
+      column: 4,
+      row: 7,
+    });
+    const sourcePart: Extract<FactoryPart, { type: "source" }> = {
+      type: "source",
+      item: "metal-blank",
+      quantityPerCycle: 2,
+      intervalTicks: 8,
+    };
+    const parts: FactoryPart[] = [
+      sourcePart,
+      {
+        type: "processor" as const,
+        inputItem: "metal-blank",
+        outputItem: "widget",
+        processingTicks: 5,
+        scrapPercent: 3,
+      },
+    ];
+
+    expect(updateBlockConfig(model, "block-1", { parts }).blocks[0].config.parts)
+      .toEqual(parts);
+    expect(
+      updateBlockConfig(model, "block-1", {
+        parts: [...parts, sourcePart],
+      }),
+    ).toBe(model);
+    expect(
+      updateBlockConfig(model, "block-1", {
+        parts: [{ ...sourcePart, intervalTicks: 0 }],
+      }),
+    ).toBe(model);
+  });
+
   it("places blocks in empty cells only", () => {
     const empty = createSimulationModel();
     const placed = placeBlock(empty, "block-1", { column: 4, row: 7 });
@@ -42,6 +129,7 @@ describe("simulation model", () => {
           name: "Block 1",
           capacityPerMinute: 60,
           enabled: true,
+          parts: [],
         },
       },
     ]);
@@ -60,11 +148,13 @@ describe("simulation model", () => {
       name: "Assembler",
       capacityPerMinute: 95,
       enabled: false,
+      parts: [],
     });
     expect(updated.blocks[0].config).toEqual({
       name: "Assembler",
       capacityPerMinute: 95,
       enabled: false,
+      parts: [],
     });
     expect(model.blocks[0].config.name).toBe("Block 1");
     expect(
@@ -159,7 +249,7 @@ describe("simulation model", () => {
       restoreBlock(
         deleted,
         block,
-        [{ id: "wire-3", from: "block-1", to: "missing" }],
+        [{ id: "wire-3", from: "block-1", to: "missing", delayTicks: 1 }],
       ),
     ).toBe(deleted);
   });
@@ -176,7 +266,7 @@ describe("simulation model", () => {
     const connected = connectBlocks(withBlocks, "wire-1", "block-1", "block-2");
 
     expect(connected.wires).toEqual([
-      { id: "wire-1", from: "block-1", to: "block-2" },
+      { id: "wire-1", from: "block-1", to: "block-2", delayTicks: 1 },
     ]);
     expect(
       connectBlocks(connected, "wire-2", "block-2", "block-1"),
@@ -187,6 +277,86 @@ describe("simulation model", () => {
     expect(connectBlocks(withBlocks, "wire-1", "block-1", "missing")).toBe(
       withBlocks,
     );
+  });
+
+  it("updates transport delay and rejects invalid delays", () => {
+    const withBlocks = placeBlock(
+      placeBlock(createSimulationModel(), "block-1", { column: 4, row: 7 }),
+      "block-2",
+      { column: 5, row: 7 },
+    );
+    const connected = connectBlocks(withBlocks, "wire-1", "block-1", "block-2");
+    const delayed = updateWireDelay(connected, "wire-1", 6);
+
+    expect(delayed.wires[0].delayTicks).toBe(6);
+    expect(updateWireDelay(delayed, "wire-1", 0)).toBe(delayed);
+    expect(updateWireDelay(delayed, "missing", 3)).toBe(delayed);
+  });
+
+  it("assigns source and assembler roles to configured blocks", () => {
+    const sourceConfig = createBlockConfigForType("Ore source", "source");
+    expect(sourceConfig.parts[0].type).toBe("source");
+    expect(getBlockType(sourceConfig)).toBe("source");
+    expect(
+      createBlockConfigForType("Assembler", "assembler").parts[0].type,
+    ).toBe("processor");
+    expect(
+      getBlockType(createDemoSimulationModel().blocks[1].config),
+    ).toBe("assembler");
+    expect(
+      getBlockType(createDemoSimulationModel().blocks[2].config),
+    ).toBe("destination");
+  });
+
+  it("persists and validates the editable design and reusable configurations", () => {
+    const model = createDemoSimulationModel();
+    const savedPart = {
+      id: "part-ore",
+      name: "Ore feed",
+      part: {
+        type: "source" as const,
+        item: "ore",
+        quantityPerCycle: 2,
+        intervalTicks: 5,
+      },
+    };
+    const serialized = serializeEditorStorage({
+      model,
+      templates: [{ id: "press", config: model.blocks[1].config }],
+      parts: [savedPart],
+    });
+    const loaded = parseEditorStorage(serialized);
+
+    expect(loaded?.model).toEqual(model);
+    expect(loaded?.templates[0].config).toEqual(model.blocks[1].config);
+    expect(loaded?.parts).toEqual([savedPart]);
+    expect(parseEditorStorage("{")).toBeUndefined();
+    expect(parseEditorStorage(null)).toBeUndefined();
+    expect(
+      parseEditorStorage(
+        JSON.stringify({
+          model,
+          templates: [{ id: "press", config: model.blocks[1].config }],
+        }),
+      )?.parts,
+    ).toEqual([]);
+    expect(
+      parseEditorStorage(
+        JSON.stringify({
+          model,
+          templates: [],
+          parts: [{ id: "bad", name: "Bad part", part: { type: "processor" } }],
+        }),
+      ),
+    ).toBeUndefined();
+    expect(
+      parseEditorStorage(
+        JSON.stringify({
+          model: { blocks: [], wires: [{ id: "wire", from: "missing", to: "also-missing", delayTicks: 1 }] },
+          templates: [],
+        }),
+      ),
+    ).toBeUndefined();
   });
 
   it("reverses a connection direction without mutating the model", () => {
@@ -202,10 +372,10 @@ describe("simulation model", () => {
     const reversed = reverseWire(connected, "wire-1");
 
     expect(reversed.wires).toEqual([
-      { id: "wire-1", from: "block-2", to: "block-1" },
+      { id: "wire-1", from: "block-2", to: "block-1", delayTicks: 1 },
     ]);
     expect(connected.wires).toEqual([
-      { id: "wire-1", from: "block-1", to: "block-2" },
+      { id: "wire-1", from: "block-1", to: "block-2", delayTicks: 1 },
     ]);
     expect(reverseWire(reversed, "missing")).toBe(reversed);
   });
@@ -223,6 +393,7 @@ describe("simulation model", () => {
       name: "Assembler",
       capacityPerMinute: 90,
       enabled: false,
+      parts: [],
     });
     const model = connectBlocks(configured, "wire-1", "block-2", "block-1");
 
@@ -238,16 +409,18 @@ describe("simulation model", () => {
           id: "block-1",
           name: "Assembler",
           position: { column: 4, row: 7 },
-          config: { capacityPerMinute: 90, enabled: false },
+          config: { capacityPerMinute: 90, enabled: false, parts: [] },
         },
         {
           id: "block-2",
           name: "Block 2",
           position: { column: 5, row: 7 },
-          config: { capacityPerMinute: 60, enabled: true },
+          config: { capacityPerMinute: 60, enabled: true, parts: [] },
         },
       ],
-      connections: [{ id: "wire-1", from: "block-2", to: "block-1" }],
+      connections: [
+        { id: "wire-1", from: "block-2", to: "block-1", delayTicks: 1 },
+      ],
     });
   });
 

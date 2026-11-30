@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Eye, Pause, Pencil, Play, RotateCcw } from "lucide-react";
 import {
   getPlayedEvents,
@@ -21,6 +22,7 @@ const MODES = [
 
 export interface SimulationModeControlProps {
   state: SimulationState;
+  toolbar?: ReactNode;
   runFeedback: RunFeedback | null;
   playback: SimulationPlaybackState | null;
   onPlaybackToggle(): void;
@@ -37,6 +39,7 @@ export interface RunFeedback {
 
 export function SimulationModeControl({
   state,
+  toolbar,
   runFeedback,
   playback,
   onPlaybackToggle,
@@ -50,41 +53,46 @@ export function SimulationModeControl({
   const playbackEnd = playback ? getPlaybackEndTime(playback) : 0;
 
   return (
-    <div className="absolute left-1/2 top-3 z-10 flex -translate-x-1/2 flex-col items-center gap-2">
-      <div
-        aria-label="Simulation mode"
-        role="group"
-        className="inline-flex items-center gap-1 rounded-xl border border-neutral-200 bg-white p-1 shadow-md"
-      >
-        {MODES.map(({ state: mode, label, description, Icon }) => {
-          const selected = mode === state;
+    <div className="absolute left-1/2 top-3 z-30 flex w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 flex-col items-center gap-2">
+      <div className="flex min-h-12 w-full items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-white/95 px-2 py-1 shadow-md">
+        <div
+          aria-label="Simulation mode"
+          role="group"
+          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-neutral-200 bg-neutral-50 p-1"
+        >
+          {MODES.map(({ state: mode, label, description, Icon }) => {
+            const selected = mode === state;
 
-          return (
-            <Tooltip key={mode}>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => onStateChange(mode)}
-                  className={`flex h-9 items-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
-                    selected
-                      ? "bg-indigo-600 text-white"
-                      : "text-neutral-600 hover:bg-neutral-100"
-                  }`}
-                >
-                  <Icon aria-hidden="true" size={16} />
-                  <span>{label}</span>
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">
-                <p className="font-medium">{label} mode</p>
-                <p className="text-neutral-300">{description}</p>
-              </TooltipContent>
-            </Tooltip>
-          );
-        })}
+            return (
+              <Tooltip key={mode}>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => onStateChange(mode)}
+                    className={`flex h-9 items-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+                      selected
+                        ? "bg-indigo-600 text-white"
+                        : "text-neutral-600 hover:bg-neutral-100"
+                    }`}
+                  >
+                    <Icon aria-hidden="true" size={16} />
+                    <span>{label}</span>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  <p className="font-medium">{label} mode</p>
+                  <p className="text-neutral-300">{description}</p>
+                </TooltipContent>
+              </Tooltip>
+            );
+          })}
+        </div>
+        <div className="flex min-w-0 flex-1 items-center justify-end gap-2 overflow-x-auto">
+          {toolbar}
+        </div>
       </div>
-      {runFeedback && (
+      {state === SimulationState.Running && runFeedback && (
         <div
           role={runFeedback.status === "error" ? "alert" : "status"}
           aria-live={runFeedback.status === "error" ? "assertive" : "polite"}
@@ -99,7 +107,7 @@ export function SimulationModeControl({
           <p>{runFeedback.message}</p>
         </div>
       )}
-      {playback && (
+      {state === SimulationState.Running && playback && (
         <section
           aria-label="Simulation playback"
           className="w-[min(36rem,calc(100vw-2rem))] rounded-lg border border-neutral-200 bg-white p-3 text-xs text-neutral-700 shadow-md"

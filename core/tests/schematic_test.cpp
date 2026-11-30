@@ -1,4 +1,5 @@
 #include <api/serialize.hpp>
+#include <api/verify.hpp>
 
 #include <arguments.hpp>
 
@@ -25,16 +26,43 @@ constexpr std::string_view valid_schematic = R"json({
       "id": "source",
       "name": "Source",
       "position": {"column": 0, "row": 1},
-      "config": {"capacityPerMinute": 42.5, "enabled": true}
+      "config": {
+        "capacityPerMinute": 42.5,
+        "enabled": true,
+        "parts": [
+          {"type": "source", "item": "metal-blank", "quantityPerCycle": 3, "intervalTicks": 8},
+          {"type": "processor", "inputItem": "metal-blank", "outputItem": "cut-component", "processingTicks": 5, "scrapPercent": 0}
+        ]
+      }
     },
     {
       "id": "sink",
       "name": "Sink",
       "position": {"column": 127, "row": 126},
-      "config": {"capacityPerMinute": 0, "enabled": false}
+      "config": {"capacityPerMinute": 0, "enabled": false, "parts": []}
     }
   ],
   "connections": [{"id": "wire-1", "from": "source", "to": "sink"}]
+})json";
+
+constexpr std::string_view valid_flow_schematic = R"json({
+  "schemaVersion": "1.0",
+  "grid": {"columns": 128, "rows": 128, "coordinateSystem": "zero-based"},
+  "blocks": [
+    {"id":"source","name":"Source","position":{"column":1,"row":1},
+      "config":{"capacityPerMinute":60,"enabled":true,
+        "parts":[{"type":"source","item":"ore","quantityPerCycle":2,"intervalTicks":4}]}},
+    {"id":"assembler","name":"Assembler","position":{"column":2,"row":1},
+      "config":{"capacityPerMinute":60,"enabled":true,
+        "parts":[{"type":"processor","inputItem":"ore","outputItem":"plate","processingTicks":3,"scrapPercent":1}]}},
+    {"id":"destination","name":"Destination","position":{"column":3,"row":1},
+      "config":{"capacityPerMinute":60,"enabled":true,
+        "parts":[{"type":"sink","item":"plate","quantityPerCycle":1}]}}
+  ],
+  "connections":[
+    {"id":"ore-line","from":"source","to":"assembler","delayTicks":2},
+    {"id":"plate-line","from":"assembler","to":"destination","delayTicks":3}
+  ]
 })json";
 
 } // namespace
@@ -49,12 +77,28 @@ int main() {
           "zero-based block columns are preserved");
   require(parsed.value->blocks[0].config.capacity_per_minute == 42.5,
           "block configuration is parsed");
+  require(parsed.value->blocks[0].config.parts.size() == 2,
+          "multiple functional parts are parsed");
+  require(std::holds_alternative<
+              factory::schematic_block_config::source_part>(
+              parsed.value->blocks[0].config.parts[0]),
+          "source part type is preserved");
+  require(std::holds_alternative<
+              factory::schematic_block_config::processor_part>(
+              parsed.value->blocks[0].config.parts[1]),
+          "processor part type is preserved");
+  const auto invalid_part = factory::parse_schematic(
+      R"json({"schemaVersion":"1.0","grid":{"columns":128,"rows":128,"coordinateSystem":"zero-based"},"blocks":[{"id":"a","name":"A","position":{"column":0,"row":0},"config":{"capacityPerMinute":1,"enabled":true,"parts":[{"type":"buffer","item":"widget","capacity":2,"initialStock":3}]}}],"connections":[]})json");
+  require(!invalid_part.value.has_value(),
+          "buffer stock above capacity is rejected");
   require(!parsed.value->blocks[1].config.enabled,
           "false block configuration is preserved");
   require(parsed.value->connections.size() == 1, "connections are parsed");
   require(parsed.value->connections[0].from == "source" &&
               parsed.value->connections[0].to == "sink",
           "connection direction is preserved");
+  require(parsed.value->connections[0].delay_ticks == 1,
+          "legacy connection delay defaults to one tick");
 
   const auto invalid = factory::parse_schematic(
       R"json({"schemaVersion":"1.0","grid":{"columns":128,"rows":128,"coordinateSystem":"zero-based"},"blocks":[{"id":"a","name":"A","position":{"column":128,"row":0},"config":{"capacityPerMinute":1,"enabled":true}}],"connections":[]})json");
@@ -72,6 +116,30 @@ int main() {
   require(!missing_endpoint.value.has_value(),
           "connections to unknown blocks are rejected");
 
+  const auto valid_flow = factory::parse_schematic(valid_flow_schematic);
+  require(valid_flow.value.has_value(), "valid material flow parses");
+  require(valid_flow.value->connections[0].delay_ticks == 2,
+          "transport delay is parsed");
+  require(factory::verify_schematic(*valid_flow.value).empty(),
+          "connected source, assembler, and destination verify");
+
+  const auto incompatible_flow = factory::parse_schematic(
+      std::string(valid_flow_schematic).replace(
+          std::string(valid_flow_schematic).find("\"inputItem\":\"ore\""),
+          std::string("\"inputItem\":\"ore\"").size(),
+          "\"inputItem\":\"water\""));
+  require(incompatible_flow.value.has_value(),
+          "material mismatch remains a structurally valid schematic");
+  require(!factory::verify_schematic(*incompatible_flow.value).empty(),
+          "material-incompatible assembly flow fails verification");
+
+  const auto invalid_delay = factory::parse_schematic(
+      std::string(valid_flow_schematic).replace(
+          std::string(valid_flow_schematic).find("\"delayTicks\":2"),
+          std::string("\"delayTicks\":2").size(), "\"delayTicks\":0"));
+  require(!invalid_delay.value.has_value(),
+          "zero transport delay is rejected");
+
   const auto bad_json = factory::parse_schematic("{");
   require(!bad_json.value.has_value(), "malformed JSON is rejected");
 
@@ -87,6 +155,11 @@ int main() {
           "CLI accepts schematic input from stdin");
   require(stdin_cli_arguments.value->layout_stdin,
           "CLI records stdin layout mode");
+  const auto verify_cli_arguments =
+      factory::cli::parse_arguments({"--verify", "--layout-stdin"});
+  require(verify_cli_arguments.value.has_value() &&
+              verify_cli_arguments.value->verify,
+          "CLI accepts verifier mode");
 
   const auto conflicting_cli_arguments =
       factory::cli::parse_arguments(

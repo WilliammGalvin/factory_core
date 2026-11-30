@@ -17,7 +17,9 @@ import {
 export interface ConnectionInspectorProps {
   fromBlock: SimulationBlock;
   toBlock: SimulationBlock;
+  delayTicks: number;
   editable: boolean;
+  onDelayChange(delayTicks: number): void;
   onClose(): void;
   onDelete(): void;
   onReverse(): void;
@@ -27,7 +29,9 @@ export interface ConnectionInspectorProps {
 export function ConnectionInspector({
   fromBlock,
   toBlock,
+  delayTicks,
   editable,
+  onDelayChange,
   onClose,
   onDelete,
   onReverse,
@@ -74,7 +78,7 @@ export function ConnectionInspector({
             <Activity aria-hidden="true" size={14} />
             Direction
           </h3>
-          <div className="flex items-center gap-2 rounded-lg bg-neutral-50 p-3">
+          <div className="flex min-w-0 items-center gap-2 overflow-hidden rounded-lg bg-neutral-50 p-3">
             <div className="min-w-0 flex-1">
               <button
                 type="button"
@@ -114,6 +118,26 @@ export function ConnectionInspector({
               Switch to Edit mode to change connection direction.
             </p>
           )}
+          <label className="mt-4 block text-xs font-medium text-neutral-700">
+            Transport delay (ticks)
+            <input
+              type="number"
+              min="1"
+              step="1"
+              value={delayTicks}
+              disabled={!editable}
+              onChange={(event) => {
+                const value = Number(event.currentTarget.value);
+                if (Number.isSafeInteger(value) && value >= 1) {
+                  onDelayChange(value);
+                }
+              }}
+              className="mt-1.5 block h-9 w-full rounded-md border border-neutral-200 px-2.5 text-sm text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-neutral-50 disabled:text-neutral-500"
+            />
+            <span className="mt-1 block font-normal text-neutral-500">
+              Items take this many simulation ticks to reach the next block.
+            </span>
+          </label>
         </section>
       </div>
 

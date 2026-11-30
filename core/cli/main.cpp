@@ -1,4 +1,5 @@
 #include <api/serialize.hpp>
+#include <api/verify.hpp>
 
 #include "arguments.hpp"
 
@@ -10,8 +11,8 @@
 namespace {
 
 void print_usage(std::ostream &output) {
-  output << "Usage: factory_cli --layout-json <schematic-json>\n"
-            "       factory_cli --layout-stdin < schematic.json\n"
+  output << "Usage: factory_cli [--verify] --layout-json <schematic-json>\n"
+            "       factory_cli [--verify] --layout-stdin < schematic.json\n"
             "       factory_cli --help\n";
 }
 
@@ -55,6 +56,22 @@ int main(int argc, char **argv) {
     for (const factory::diagnostic &issue : parsed_schematic.diagnostics)
       std::cerr << "error: " << issue.path << ": " << issue.message << '\n';
     return 2;
+  }
+
+  if (parsed_arguments.value->verify) {
+    const std::vector<std::string> issues =
+        factory::verify_schematic(*parsed_schematic.value);
+    if (!issues.empty()) {
+      for (const std::string &issue : issues)
+        std::cerr << "error: " << issue << '\n';
+      return 1;
+    }
+    std::cout << "Schematic verified: "
+              << parsed_schematic.value->blocks.size() << " blocks, "
+              << parsed_schematic.value->connections.size()
+              << " connections; enabled sources, material flow, assemblers, "
+                 "and destinations are consistent.\n";
+    return 0;
   }
 
   std::cerr << "Schematic parsed: " << parsed_schematic.value->blocks.size()

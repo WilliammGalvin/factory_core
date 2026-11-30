@@ -10,6 +10,13 @@ argument_result parse_arguments(const std::vector<std::string_view> &values) {
       continue;
     }
 
+    if (values[i] == "--verify") {
+      if (result.verify)
+        return {{}, "--verify may only be specified once"};
+      result.verify = true;
+      continue;
+    }
+
     if (values[i] == "--layout-stdin") {
       if (result.layout_stdin)
         return {{}, "--layout-stdin may only be specified once"};

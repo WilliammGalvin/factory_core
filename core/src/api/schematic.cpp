@@ -458,7 +458,8 @@ schematic _parse_schematic(const json_value &root) {
 
     const json_object &config =
         _as_object(_required(block, "config", path), path + ".config");
-    _check_keys(config, {"capacityPerMinute", "enabled"}, path + ".config");
+    _check_keys(config, {"capacityPerMinute", "enabled", "parts"},
+                path + ".config");
     parsed.config.capacity_per_minute = _as_number(
         _required(config, "capacityPerMinute", path + ".config"),
         path + ".config.capacityPerMinute");
@@ -468,6 +469,100 @@ schematic _parse_schematic(const json_value &root) {
     parsed.config.enabled = _as_bool(
         _required(config, "enabled", path + ".config"),
         path + ".config.enabled");
+    if (const auto parts_field = config.find("parts");
+        parts_field != config.end()) {
+      const json_array &parts =
+          _as_array(parts_field->second, path + ".config.parts");
+      std::map<std::string, bool, std::less<>> part_types;
+      parsed.config.parts.reserve(parts.size());
+      for (std::size_t part_index = 0; part_index < parts.size();
+           ++part_index) {
+        const std::string part_path =
+            path + ".config.parts[" + std::to_string(part_index) + "]";
+        const json_object &part = _as_object(parts[part_index], part_path);
+        const std::string type =
+            _as_string(_required(part, "type", part_path), part_path + ".type");
+        if (part_types.contains(type))
+          throw std::runtime_error(part_path + ".type duplicates a part");
+
+        const auto positive_integer = [&](const json_object &object,
+                                          std::string_view key) {
+          const std::string field_path =
+              part_path + "." + std::string(key);
+          const double value =
+              _as_number(_required(object, key, part_path), field_path);
+          if (std::trunc(value) != value || value <= 0.0 ||
+              value > 9007199254740991.0)
+            throw std::runtime_error(field_path +
+                                     " must be a positive safe integer");
+          return static_cast<std::int64_t>(value);
+        };
+        const auto item_name = [&](const json_object &object,
+                                   std::string_view key) {
+          const std::string field_path =
+              part_path + "." + std::string(key);
+          const std::string value =
+              _as_string(_required(object, key, part_path), field_path);
+          if (value.empty())
+            throw std::runtime_error(field_path + " must not be empty");
+          return value;
+        };
+
+        if (type == "source") {
+          _check_keys(part, {"type", "item", "quantityPerCycle",
+                             "intervalTicks"}, part_path);
+          parsed.config.parts.emplace_back(
+              schematic_block_config::source_part{
+                  item_name(part, "item"),
+                  positive_integer(part, "quantityPerCycle"),
+                  positive_integer(part, "intervalTicks")});
+        } else if (type == "processor") {
+          _check_keys(part, {"type", "inputItem", "outputItem",
+                             "processingTicks", "scrapPercent"}, part_path);
+          const std::string input_item = item_name(part, "inputItem");
+          const std::string output_item = item_name(part, "outputItem");
+          if (input_item == output_item)
+            throw std::runtime_error(
+                part_path + ".inputItem and outputItem must differ");
+          const double scrap_percent = _as_number(
+              _required(part, "scrapPercent", part_path),
+              part_path + ".scrapPercent");
+          if (scrap_percent < 0.0 || scrap_percent > 100.0)
+            throw std::runtime_error(part_path +
+                                     ".scrapPercent must be between 0 and 100");
+          parsed.config.parts.emplace_back(
+              schematic_block_config::processor_part{
+                  input_item, output_item,
+                  positive_integer(part, "processingTicks"), scrap_percent});
+        } else if (type == "buffer") {
+          _check_keys(part,
+                      {"type", "item", "capacity", "initialStock"},
+                      part_path);
+          const std::int64_t capacity = positive_integer(part, "capacity");
+          const double raw_stock = _as_number(
+              _required(part, "initialStock", part_path),
+              part_path + ".initialStock");
+          if (std::trunc(raw_stock) != raw_stock || raw_stock < 0.0 ||
+              raw_stock > 9007199254740991.0 ||
+              raw_stock > static_cast<double>(capacity))
+            throw std::runtime_error(part_path +
+                                     ".initialStock must be between zero and capacity");
+          parsed.config.parts.emplace_back(
+              schematic_block_config::buffer_part{
+                  item_name(part, "item"), capacity,
+                  static_cast<std::int64_t>(raw_stock)});
+        } else if (type == "sink") {
+          _check_keys(part, {"type", "item", "quantityPerCycle"}, part_path);
+          parsed.config.parts.emplace_back(
+              schematic_block_config::sink_part{
+                  item_name(part, "item"),
+                  positive_integer(part, "quantityPerCycle")});
+        } else {
+          throw std::runtime_error(part_path + ".type is not supported");
+        }
+        part_types.emplace(type, true);
+      }
+    }
 
     const std::string cell =
         std::to_string(parsed.position.column) + "," +
@@ -491,7 +586,7 @@ schematic _parse_schematic(const json_value &root) {
   for (std::size_t i = 0; i < connections.size(); ++i) {
     const std::string path = "$.connections[" + std::to_string(i) + "]";
     const json_object &connection = _as_object(connections[i], path);
-    _check_keys(connection, {"id", "from", "to"}, path);
+    _check_keys(connection, {"id", "from", "to", "delayTicks"}, path);
 
     schematic_connection parsed;
     parsed.id =
@@ -499,6 +594,15 @@ schematic _parse_schematic(const json_value &root) {
     parsed.from =
         _as_string(_required(connection, "from", path), path + ".from");
     parsed.to = _as_string(_required(connection, "to", path), path + ".to");
+    if (const auto delay = connection.find("delayTicks");
+        delay != connection.end()) {
+      const double value = _as_number(delay->second, path + ".delayTicks");
+      if (std::trunc(value) != value || value < 1.0 ||
+          value > 9007199254740991.0)
+        throw std::runtime_error(
+            path + ".delayTicks must be a positive safe integer");
+      parsed.delay_ticks = static_cast<std::int64_t>(value);
+    }
     if (parsed.id.empty())
       throw std::runtime_error(path + ".id must not be empty");
     if (parsed.from.empty() || parsed.to.empty())

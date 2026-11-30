@@ -6,12 +6,15 @@ import {
   type PointerEvent,
 } from "react";
 import {
+  BLOCK_TYPE_COLORS,
   createGrid,
+  getBlockType,
   getGridPosition,
   positionToPoint,
   SimulationState,
   type GridPosition,
   type GridPoint,
+  type SimulationEvent,
   type SimulationModel,
 } from "@orbit/sim-view";
 import { Info, X } from "lucide-react";
@@ -34,17 +37,27 @@ const CONNECTION_COLORS = [
 export interface SimulationGridProps {
   model: SimulationModel;
   state: SimulationState;
+  playbackEvents: readonly SimulationEvent[];
+  playbackTime: number;
   pendingSourceId: string | null;
   movingBlockId: string | null;
   activeBlockId: string | null;
   activeWireId: string | null;
   onPlace(position: GridPosition): void;
-  onMoveBlock(position: GridPosition): void;
+  onMoveBlock(blockId: string, position: GridPosition): void;
   onWireBlock(blockId: string): void;
   onSelectBlock(blockId: string): void;
   onSelectWire(wireId: string): void;
   onHoverBlock(blockId: string): void;
   onCancelWire(): void;
+}
+
+interface BlockDrag {
+  blockId: string;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  moved: boolean;
 }
 
 interface Camera {
@@ -58,6 +71,18 @@ interface PanPointer {
   x: number;
   y: number;
   moved: boolean;
+}
+
+type MachineState = "idle" | "working" | "completed" | "failed" | "offline";
+
+interface Workpiece {
+  job: string;
+  block?: string;
+  move?: {
+    from: string;
+    to: string;
+    time: number;
+  };
 }
 
 const MIN_ZOOM = 0.5;
@@ -80,9 +105,19 @@ function getArrowHead(from: GridPoint, to: GridPoint) {
   return `${tipX},${tipY} ${baseX + perpendicularX},${baseY + perpendicularY} ${baseX - perpendicularX},${baseY - perpendicularY}`;
 }
 
+function getConnectionColor(id: string) {
+  let hash = 0;
+  for (let index = 0; index < id.length; index += 1) {
+    hash = (hash * 31 + id.charCodeAt(index)) | 0;
+  }
+  return CONNECTION_COLORS[Math.abs(hash) % CONNECTION_COLORS.length];
+}
+
 export function SimulationGrid({
   model,
   state,
+  playbackEvents,
+  playbackTime,
   pendingSourceId,
   movingBlockId,
   activeBlockId,
@@ -97,8 +132,13 @@ export function SimulationGrid({
 }: SimulationGridProps) {
   const gridRef = useRef<HTMLDivElement>(null);
   const panPointer = useRef<PanPointer | null>(null);
+  const blockDrag = useRef<BlockDrag | null>(null);
   const spaceHeld = useRef(false);
   const suppressClick = useRef(false);
+  const [dragPreview, setDragPreview] = useState<{
+    blockId: string;
+    position: GridPosition;
+  } | null>(null);
   const [camera, setCamera] = useState<Camera>({
     zoom: 1,
     panX: 0,
@@ -117,6 +157,140 @@ export function SimulationGrid({
   const pendingPoint = pendingSource
     ? positionToPoint(pendingSource, GRID)
     : undefined;
+  const machineStates = new Map<string, MachineState>();
+  const resolveBlock = (reference: string) =>
+    model.blocks.find(
+      (block) => block.id === reference || block.config.name === reference,
+    );
+  let workpiece: Workpiece | null = null;
+  let activeOrder: string | null = null;
+
+  for (const event of playbackEvents) {
+    if (event.time > playbackTime) {
+      break;
+    }
+
+    switch (event.type) {
+      case "order_released":
+        activeOrder = event.payload.order;
+        break;
+      case "job_created":
+        workpiece = {
+          job: event.payload.job,
+          block: model.blocks.find((block) => block.config.enabled)?.id,
+        };
+        break;
+      case "job_moved":
+        workpiece = {
+          job: event.payload.job,
+          move: {
+            from: event.payload.from,
+            to: event.payload.to,
+            time: event.time,
+          },
+        };
+        break;
+      case "step_started": {
+        const resource = resolveBlock(event.payload.resource);
+        if (resource) {
+          machineStates.set(resource.id, "working");
+          if (workpiece?.job === event.payload.job) {
+            workpiece = { job: workpiece.job, block: resource.id };
+          }
+        }
+        break;
+      }
+      case "step_finished": {
+        const resource = resolveBlock(event.payload.resource);
+        if (resource) {
+          machineStates.set(resource.id, "completed");
+          if (workpiece?.job === event.payload.job) {
+            workpiece = { job: workpiece.job, block: resource.id };
+          }
+        }
+        break;
+      }
+      case "step_interrupted": {
+        const resource = resolveBlock(event.payload.resource);
+        if (resource) {
+          machineStates.set(resource.id, "failed");
+        }
+        break;
+      }
+      case "resource_failed": {
+        const resource = resolveBlock(event.payload.resource);
+        if (resource) {
+          machineStates.set(resource.id, "failed");
+        }
+        break;
+      }
+      case "resource_repaired": {
+        const resource = resolveBlock(event.payload.resource);
+        if (resource) {
+          machineStates.set(resource.id, "idle");
+        }
+        break;
+      }
+      case "resource_shift": {
+        const resource = resolveBlock(event.payload.resource);
+        if (resource) {
+          machineStates.set(
+            resource.id,
+            event.payload.on_shift ? "idle" : "offline",
+          );
+        }
+        break;
+      }
+      case "order_completed":
+      case "order_cancelled":
+        if (!activeOrder || activeOrder === event.payload.order) {
+          workpiece = null;
+        }
+        break;
+    }
+  }
+
+  let workpiecePosition: GridPoint | undefined;
+  const move = workpiece?.move;
+  if (move) {
+    const from = resolveBlock(move.from);
+    const to = resolveBlock(move.to);
+    if (from && to) {
+      const connection = model.wires.find(
+        (wire) => wire.from === from.id && wire.to === to.id,
+      );
+      if (connection) {
+        const start = positionToPoint(from, GRID);
+        const end = positionToPoint(to, GRID);
+        const arrival = playbackEvents.find(
+          (event) =>
+            event.time > move.time &&
+            event.type === "step_started" &&
+            event.payload.job === workpiece?.job &&
+            event.payload.resource === move.to,
+        )?.time;
+        const travelDuration = Math.max(
+          1,
+          (arrival ?? move.time + 2) - move.time,
+        );
+        const progress = Math.min(
+          1,
+          Math.max(0, (playbackTime - move.time) / travelDuration),
+        );
+        workpiecePosition = {
+          x: start.x + (end.x - start.x) * progress,
+          y: start.y + (end.y - start.y) * progress,
+        };
+      } else {
+        workpiecePosition = positionToPoint(to, GRID);
+      }
+    }
+  } else if (workpiece?.block) {
+    const block = model.blocks.find((item) => item.id === workpiece?.block);
+    if (block) {
+      workpiecePosition = positionToPoint(block, GRID);
+    }
+  }
 
   useEffect(() => {
     const dialog = instructionsDialogRef.current;
@@ -289,10 +463,74 @@ export function SimulationGrid({
     const position = getPositionFromClientPoint(event.clientX, event.clientY);
     if (position) {
       if (movingBlockId) {
-        onMoveBlock(position);
+        onMoveBlock(movingBlockId, position);
       } else {
         onPlace(position);
       }
+    }
+  }
+
+  function startBlockDrag(blockId: string, event: PointerEvent<HTMLButtonElement>) {
+    if (!interactive || event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    blockDrag.current = {
+      blockId,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      moved: false,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function moveBlockDrag(event: PointerEvent<HTMLButtonElement>) {
+    const drag = blockDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return;
+    }
+
+    if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4) {
+      return;
+    }
+    drag.moved = true;
+    const position = getPositionFromClientPoint(event.clientX, event.clientY);
+    if (position) {
+      setDragPreview({ blockId: drag.blockId, position });
+    }
+  }
+
+  function finishBlockDrag(event: PointerEvent<HTMLButtonElement>) {
+    const drag = blockDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return;
+    }
+
+    blockDrag.current = null;
+    setDragPreview(null);
+    if (drag.moved) {
+      suppressClick.current = true;
+      const position = getPositionFromClientPoint(event.clientX, event.clientY);
+      if (position) {
+        onMoveBlock(drag.blockId, position);
+      }
+    }
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  }
+
+  function cancelBlockDrag(event: PointerEvent<HTMLButtonElement>) {
+    const drag = blockDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return;
+    }
+    blockDrag.current = null;
+    setDragPreview(null);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
     }
   }
 
@@ -396,7 +634,7 @@ export function SimulationGrid({
             stroke="#334155"
             strokeWidth={8}
           />
-          {model.wires.map((wire, index) => {
+          {model.wires.map((wire) => {
             const fromBlock = model.blocks.find(
               (block) => block.id === wire.from,
             );
@@ -408,7 +646,7 @@ export function SimulationGrid({
 
             const from = positionToPoint(fromBlock, GRID);
             const to = positionToPoint(toBlock, GRID);
-            const color = CONNECTION_COLORS[index % CONNECTION_COLORS.length];
+            const color = getConnectionColor(wire.id);
             const selected = wire.id === activeWireId;
             const selectWire = () => onSelectWire(wire.id);
 
@@ -470,22 +708,38 @@ export function SimulationGrid({
         </svg>
 
       {model.blocks.map((block, index) => {
-        const point = positionToPoint(block, GRID);
-        const color = CONNECTION_COLORS[index % CONNECTION_COLORS.length];
+        const displayedPosition =
+          dragPreview?.blockId === block.id ? dragPreview.position : block;
+        const point = positionToPoint(displayedPosition, GRID);
+        const blockType = getBlockType(block.config);
+        const roleColor = BLOCK_TYPE_COLORS[blockType];
         const selected =
           block.id === activeBlockId || block.id === pendingSourceId;
+        const machineState = machineStates.get(block.id) ?? "idle";
+        const stateColor = {
+          idle: "bg-white text-neutral-800",
+          working: "bg-amber-300 text-amber-950",
+          completed: "bg-emerald-100 text-emerald-900",
+          failed: "bg-red-100 text-red-900",
+          offline: "bg-neutral-200 text-neutral-500",
+        }[machineState];
 
         return (
           <Tooltip key={block.id}>
             <TooltipTrigger asChild>
               <button
                 data-simulation-block
+                data-resource-state={machineState}
                 type="button"
-                aria-label={`Block ${index + 1}, at column ${block.column + 1}, row ${block.row + 1}`}
+                aria-label={`${block.config.name}, ${machineState}, at column ${block.column + 1}, row ${block.row + 1}`}
                 onClick={(event) => {
                   event.stopPropagation();
                   onSelectBlock(block.id);
                 }}
+                onPointerDown={(event) => startBlockDrag(block.id, event)}
+                onPointerMove={moveBlockDrag}
+                onPointerUp={finishBlockDrag}
+                onPointerCancel={cancelBlockDrag}
                 onMouseEnter={() => onHoverBlock(block.id)}
                 onContextMenu={(event) => {
                   event.preventDefault();
@@ -497,16 +751,39 @@ export function SimulationGrid({
                 style={{
                   left: `${400 + point.x}px`,
                   top: `${300 + point.y}px`,
-                  borderColor: color,
-                  boxShadow: selected ? `0 0 0 3px ${color}40` : undefined,
+                  borderColor: roleColor.border,
+                  backgroundColor:
+                    machineState === "idle"
+                      ? roleColor.background
+                      : undefined,
+                  color:
+                    machineState === "idle"
+                      ? roleColor.foreground
+                      : undefined,
+                  boxShadow: selected
+                    ? `0 0 0 3px ${roleColor.border}40`
+                    : machineState === "working"
+                      ? "0 0 0 4px #fbbf2466, 0 0 22px #f59e0b"
+                      : undefined,
                 }}
-                className="pointer-events-auto absolute z-[1] flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border-2 bg-white text-[10px] font-semibold text-neutral-800 shadow-sm transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
+                className={`pointer-events-auto absolute z-[1] flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border-2 text-[10px] font-semibold shadow-sm transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900 ${interactive ? "cursor-grab active:cursor-grabbing" : ""} ${dragPreview?.blockId === block.id ? "scale-125 opacity-80" : ""} ${stateColor}`}
               >
                 {String(index + 1).padStart(2, "0")}
               </button>
             </TooltipTrigger>
             <TooltipContent side="right">
               <p className="font-medium">{block.config.name}</p>
+              <p className="text-neutral-300">
+                {machineState === "working"
+                  ? "Processing"
+                  : machineState === "completed"
+                    ? "Step complete"
+                    : machineState === "failed"
+                      ? "Needs repair"
+                      : machineState === "offline"
+                        ? "Off shift"
+                        : "Idle"}
+              </p>
               <p className="text-neutral-300">
                 Grid position {block.column + 1}, {block.row + 1}
               </p>
@@ -519,6 +796,19 @@ export function SimulationGrid({
           </Tooltip>
         );
       })}
+      {workpiecePosition && workpiece && (
+        <div
+          aria-label={`Workpiece ${workpiece.job}${activeOrder ? ` for order ${activeOrder}` : ""}`}
+          data-simulation-workpiece
+          className="pointer-events-none absolute z-20 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 animate-pulse items-center justify-center rounded-full border-2 border-white bg-indigo-600 text-[9px] font-bold text-white shadow-lg"
+          style={{
+            left: `${400 + workpiecePosition.x}px`,
+            top: `${300 + workpiecePosition.y}px`,
+          }}
+        >
+          W
+        </div>
+      )}
       </div>
 
       <div

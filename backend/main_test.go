@@ -18,7 +18,7 @@ const validSchematicJSON = `{
     "id": "source",
     "name": "Source",
     "position": {"column": 1, "row": 2},
-    "config": {"capacityPerMinute": 60, "enabled": true}
+    "config": {"capacityPerMinute": 60, "enabled": true, "parts": []}
   }],
   "connections": []
 }`
@@ -30,6 +30,7 @@ func TestValidateSchematic(t *testing.T) {
 		ok   bool
 	}{
 		{name: "valid", json: validSchematicJSON, ok: true},
+		{name: "legacy block config without parts", json: strings.Replace(validSchematicJSON, `, "parts": []`, "", 1), ok: true},
 		{name: "missing required config", json: strings.Replace(validSchematicJSON, `"capacityPerMinute": 60, "enabled": true`, `"capacityPerMinute": 60`, 1)},
 		{name: "unknown field", json: strings.Replace(validSchematicJSON, `"enabled": true`, `"enabled": true, "extra": 1`, 1)},
 		{
@@ -46,13 +47,19 @@ func TestValidateSchematic(t *testing.T) {
     "id": "source",
     "name": "Duplicate",
     "position": {"column": 2, "row": 2},
-    "config": {"capacityPerMinute": 60, "enabled": true}
+    "config": {"capacityPerMinute": 60, "enabled": true, "parts": []}
   }],
   "connections"`,
 				1,
 			),
 		},
 		{name: "negative capacity", json: strings.Replace(validSchematicJSON, `"capacityPerMinute": 60`, `"capacityPerMinute": -1`, 1)},
+		{name: "unknown part type", json: strings.Replace(validSchematicJSON, `"parts": []`, `"parts": [{"type":"conveyor"}]`, 1)},
+		{name: "valid multiple parts", json: strings.Replace(validSchematicJSON, `"parts": []`, `"parts": [{"type":"source","item":"metal-blank","quantityPerCycle":3,"intervalTicks":8},{"type":"processor","inputItem":"metal-blank","outputItem":"widget","processingTicks":5,"scrapPercent":0}]`, 1), ok: true},
+		{name: "duplicate part type", json: strings.Replace(validSchematicJSON, `"parts": []`, `"parts": [{"type":"sink","item":"widget","quantityPerCycle":1},{"type":"sink","item":"widget","quantityPerCycle":2}]`, 1)},
+		{name: "invalid buffer stock", json: strings.Replace(validSchematicJSON, `"parts": []`, `"parts": [{"type":"buffer","item":"widget","capacity":2,"initialStock":3}]`, 1)},
+		{name: "processor cannot transform an item into itself", json: strings.Replace(validSchematicJSON, `"parts": []`, `"parts": [{"type":"processor","inputItem":"ore","outputItem":"ore","processingTicks":1,"scrapPercent":0}]`, 1)},
+		{name: "zero connection delay", json: strings.Replace(validSchematicJSON, `"connections": []`, `"connections": [{"id":"wire-1","from":"source","to":"source","delayTicks":0}]`, 1)},
 	}
 
 	for _, test := range tests {
@@ -70,6 +77,64 @@ func TestValidateSchematic(t *testing.T) {
 					valid, test.ok, fieldsErr, decodeErr, validationErr)
 			}
 		})
+	}
+}
+
+func TestConnectionDelayIsParsed(t *testing.T) {
+	input := strings.Replace(
+		validSchematicJSON,
+		`  }],
+  "connections": []`,
+		`  }, {
+    "id": "destination",
+    "name": "Destination",
+    "position": {"column": 2, "row": 2},
+    "config": {"capacityPerMinute": 60, "enabled": true, "parts": []}
+  }],
+  "connections": [{"id":"wire-1","from":"source","to":"destination","delayTicks":2}]`,
+		1,
+	)
+	var model schematic
+	if err := validateSchematicFields([]byte(input)); err != nil {
+		t.Fatalf("validate legacy connection fields: %v", err)
+	}
+	if err := decodeStrict([]byte(input), &model); err != nil {
+		t.Fatalf("decode legacy connection: %v", err)
+	}
+	if err := validateSchematic(model); err != nil {
+		t.Fatalf("validate legacy connection: %v", err)
+	}
+	if model.Connections[0].DelayTicks != 2 {
+		t.Fatalf("delay = %d, want 2", model.Connections[0].DelayTicks)
+	}
+}
+
+func TestLegacyConnectionDelayDefaultsToOneTick(t *testing.T) {
+	input := strings.Replace(
+		validSchematicJSON,
+		`  }],
+  "connections": []`,
+		`  }, {
+    "id": "destination",
+    "name": "Destination",
+    "position": {"column": 2, "row": 2},
+    "config": {"capacityPerMinute": 60, "enabled": true, "parts": []}
+  }],
+  "connections": [{"id":"wire-1","from":"source","to":"destination"}]`,
+		1,
+	)
+	var model schematic
+	if err := validateSchematicFields([]byte(input)); err != nil {
+		t.Fatalf("validate legacy connection fields: %v", err)
+	}
+	if err := decodeStrict([]byte(input), &model); err != nil {
+		t.Fatalf("decode legacy connection: %v", err)
+	}
+	if err := validateSchematic(model); err != nil {
+		t.Fatalf("validate legacy connection: %v", err)
+	}
+	if model.Connections[0].DelayTicks != 1 {
+		t.Fatalf("legacy delay = %d, want 1", model.Connections[0].DelayTicks)
 	}
 }
 
@@ -138,7 +203,69 @@ printf '%s\n' '{"seq":0,"time":0,"type":"order_cancelled","payload":{"order":"o-
 	}
 }
 
-func TestRunHandlerReturnsEmptyEventList(t *testing.T) {
+func TestVerifyHandlerReturnsSuccessfulVerification(t *testing.T) {
+	cliPath := filepath.Join(t.TempDir(), "factory-cli")
+	script := `#!/bin/sh
+if [ "$1" != "--verify" ] || [ "$2" != "--layout-stdin" ]; then
+  echo "unexpected CLI arguments" >&2
+  exit 2
+fi
+cat >/dev/null
+echo "Schematic verified."
+`
+	if err := os.WriteFile(cliPath, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake CLI: %v", err)
+	}
+
+	api := &server{cliPath: cliPath, timeout: time.Second}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/verify",
+		strings.NewReader(`{"schematic":`+validSchematicJSON+`}`))
+	response := httptest.NewRecorder()
+	api.verify(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("got status %d, want 200: %s", response.Code, response.Body.String())
+	}
+
+	var result verificationResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode verification response: %v", err)
+	}
+	if !result.Valid || result.Message != "Schematic verified." {
+		t.Fatalf("unexpected verification result: %#v", result)
+	}
+}
+
+func TestVerifyHandlerReturnsVerifierDiagnostics(t *testing.T) {
+	cliPath := filepath.Join(t.TempDir(), "factory-cli")
+	script := `#!/bin/sh
+cat >/dev/null
+echo 'error: Add at least one enabled Source that produces material.' >&2
+exit 1
+`
+	if err := os.WriteFile(cliPath, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake CLI: %v", err)
+	}
+
+	api := &server{cliPath: cliPath, timeout: time.Second}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/verify",
+		strings.NewReader(`{"schematic":`+validSchematicJSON+`}`))
+	response := httptest.NewRecorder()
+	api.verify(response, request)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("got status %d, want 422: %s", response.Code, response.Body.String())
+	}
+
+	var result verificationResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode verification response: %v", err)
+	}
+	if result.Valid || len(result.Errors) != 1 ||
+		result.Errors[0] != "Add at least one enabled Source that produces material." {
+		t.Fatalf("unexpected verification diagnostics: %#v", result)
+	}
+}
+
+func TestRunHandlerGeneratesDemoEventsWhenCLIEmitsNone(t *testing.T) {
 	cliPath := filepath.Join(t.TempDir(), "factory-cli")
 	if err := os.WriteFile(cliPath, []byte("#!/bin/sh\ncat >/dev/null\n"), 0o700); err != nil {
 		t.Fatalf("write fake CLI: %v", err)
@@ -153,8 +280,49 @@ func TestRunHandlerReturnsEmptyEventList(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("got status %d, want 200: %s", response.Code, response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `"events":[]`) {
-		t.Fatalf("response must contain an empty event array: %s", response.Body.String())
+	var result struct {
+		Status string            `json:"status"`
+		Events []json.RawMessage `json:"events"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if result.Status != "completed" || len(result.Events) < 7 {
+		t.Fatalf("expected a completed demo run with a production cycle, got %d events", len(result.Events))
+	}
+	encoded := make([]byte, 0)
+	for _, event := range result.Events {
+		encoded = append(encoded, event...)
+		encoded = append(encoded, '\n')
+	}
+	if _, err := parseEventStream(encoded); err != nil {
+		t.Fatalf("generated events are invalid: %v", err)
+	}
+	if !strings.Contains(response.Body.String(), `"resource":"Source"`) {
+		t.Fatalf("demo events should reference the submitted block: %s", response.Body.String())
+	}
+}
+
+func TestGenerateDemoEventsUsesSampleMachinesWithoutEnabledBlocks(t *testing.T) {
+	events, err := generateDemoEvents(schematic{})
+	if err != nil {
+		t.Fatalf("generate demo events: %v", err)
+	}
+	if len(events) != 13 {
+		t.Fatalf("got %d demo events, want 13", len(events))
+	}
+	encoded := make([]byte, 0)
+	for _, event := range events {
+		encoded = append(encoded, event...)
+		encoded = append(encoded, '\n')
+	}
+	if _, err := parseEventStream(encoded); err != nil {
+		t.Fatalf("generated events are invalid: %v", err)
+	}
+	if !strings.Contains(string(encoded), `"resource":"Cutter"`) ||
+		!strings.Contains(string(encoded), `"resource":"Assembler"`) ||
+		!strings.Contains(string(encoded), `"resource":"Packer"`) {
+		t.Fatalf("demo events should include the sample production line: %s", encoded)
 	}
 }
 
@@ -176,16 +344,18 @@ func TestCORSMiddleware(t *testing.T) {
 	})
 	handler := corsMiddleware("http://localhost:3000", next)
 
-	preflight := httptest.NewRequest(http.MethodOptions, "/api/v1/runs", nil)
-	preflight.Header.Set("Origin", "http://localhost:3000")
-	preflight.Header.Set("Access-Control-Request-Method", "POST")
-	preflightResponse := httptest.NewRecorder()
-	handler.ServeHTTP(preflightResponse, preflight)
-	if preflightResponse.Code != http.StatusNoContent {
-		t.Fatalf("preflight got status %d, want 204", preflightResponse.Code)
-	}
-	if got := preflightResponse.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:3000" {
-		t.Fatalf("preflight allowed origin = %q", got)
+	for _, path := range []string{"/api/v1/runs", "/api/v1/verify"} {
+		preflight := httptest.NewRequest(http.MethodOptions, path, nil)
+		preflight.Header.Set("Origin", "http://localhost:3000")
+		preflight.Header.Set("Access-Control-Request-Method", "POST")
+		preflightResponse := httptest.NewRecorder()
+		handler.ServeHTTP(preflightResponse, preflight)
+		if preflightResponse.Code != http.StatusNoContent {
+			t.Fatalf("%s preflight got status %d, want 204", path, preflightResponse.Code)
+		}
+		if got := preflightResponse.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:3000" {
+			t.Fatalf("%s preflight allowed origin = %q", path, got)
+		}
 	}
 
 	disallowed := httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil)

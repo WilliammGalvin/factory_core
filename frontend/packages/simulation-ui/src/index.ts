@@ -1,7 +1,9 @@
 "use client";
 
-export { SimulationDemo } from "./simulation/simulation-demo";
-export type { SimulationDemoProps } from "./simulation/simulation-demo";
+export {
+  FactorySimulationEditor,
+  type FactorySimulationEditorProps,
+} from "./simulation/factory-simulation-editor";
 export {
   BlockInspector,
   type BlockInspectorProps,
@@ -24,6 +26,7 @@ export {
   type SimulationModeControlProps,
   type RunFeedback,
 } from "./simulation/simulation-mode-control";
+export { PartEditor, type PartEditorProps } from "./simulation/part-editor";
 export type {
   TooltipContentProps,
   TooltipProviderProps,

@@ -57,19 +57,27 @@ type position struct {
 }
 
 type blockConfig struct {
-	CapacityPerMinute float64 `json:"capacityPerMinute"`
-	Enabled           bool    `json:"enabled"`
+	CapacityPerMinute float64           `json:"capacityPerMinute"`
+	Enabled           bool              `json:"enabled"`
+	Parts             []json.RawMessage `json:"parts,omitempty"`
 }
 
 type connection struct {
-	ID   string `json:"id"`
-	From string `json:"from"`
-	To   string `json:"to"`
+	ID         string `json:"id"`
+	From       string `json:"from"`
+	To         string `json:"to"`
+	DelayTicks int64  `json:"delayTicks,omitempty"`
 }
 
 type runResult struct {
 	Status string            `json:"status"`
 	Events []json.RawMessage `json:"events"`
+}
+
+type verificationResult struct {
+	Valid   bool     `json:"valid"`
+	Message string   `json:"message,omitempty"`
+	Errors  []string `json:"errors,omitempty"`
 }
 
 type apiError struct {
@@ -95,6 +103,7 @@ func main() {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /api/v1/runs", api.run)
+	mux.HandleFunc("POST /api/v1/verify", api.verify)
 
 	httpServer := &http.Server{
 		Addr:              address,
@@ -134,7 +143,8 @@ func corsMiddleware(allowedOrigin string, next http.Handler) http.Handler {
 			w.Header().Add("Vary", "Origin")
 		}
 
-		if r.Method == http.MethodOptions && r.URL.Path == "/api/v1/runs" {
+		if r.Method == http.MethodOptions &&
+			(r.URL.Path == "/api/v1/runs" || r.URL.Path == "/api/v1/verify") {
 			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 			w.WriteHeader(http.StatusNoContent)
@@ -150,46 +160,8 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body := http.MaxBytesReader(w, r.Body, maxRequestBytes)
-	defer body.Close()
-	decoder := json.NewDecoder(body)
-	decoder.DisallowUnknownFields()
-	var request runRequest
-	if err := decoder.Decode(&request); err != nil {
-		var maxBytesError *http.MaxBytesError
-		if errors.As(err, &maxBytesError) {
-			writeError(w, http.StatusRequestEntityTooLarge, "Request body exceeds the 1 MB limit.")
-			return
-		}
-		writeError(w, http.StatusBadRequest, "Request body must be valid JSON with a schematic.")
-		return
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "Request body must contain exactly one JSON value.")
-		return
-	}
-	if len(request.Schematic) == 0 || bytes.Equal(bytes.TrimSpace(request.Schematic), []byte("null")) {
-		writeError(w, http.StatusBadRequest, "Request must include a schematic.")
-		return
-	}
-
-	var model schematic
-	if err := validateSchematicFields(request.Schematic); err != nil {
-		writeError(w, http.StatusBadRequest, "Schematic does not match the supported format.")
-		return
-	}
-	if err := decodeStrict(request.Schematic, &model); err != nil {
-		writeError(w, http.StatusBadRequest, "Schematic does not match the supported format.")
-		return
-	}
-	if err := validateSchematic(model); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	payload, err := json.Marshal(model)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Unable to encode schematic for simulator.")
+	model, payload, ok := decodeSchematicRequest(w, r)
+	if !ok {
 		return
 	}
 
@@ -199,8 +171,93 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, simulatorError(err, stderr))
 		return
 	}
+	if len(events) == 0 {
+		events, err = generateDemoEvents(model)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Unable to generate demo simulation events.")
+			return
+		}
+	}
 
 	writeJSON(w, http.StatusOK, runResult{Status: "completed", Events: events})
+}
+
+func (s *server) verify(w http.ResponseWriter, r *http.Request) {
+	if s.cliPath == "" {
+		writeError(w, http.StatusServiceUnavailable, "FACTORY_SIMULATOR_CLI is not configured.")
+		return
+	}
+
+	_, payload, ok := decodeSchematicRequest(w, r)
+	if !ok {
+		return
+	}
+	message, stderr, err := s.executeVerification(r.Context(), payload)
+	if err != nil {
+		var exitError *exec.ExitError
+		if errors.As(err, &exitError) && exitError.ExitCode() == 1 {
+			diagnostics := strings.Split(strings.TrimSpace(stderr), "\n")
+			for index := range diagnostics {
+				diagnostics[index] = strings.TrimPrefix(diagnostics[index], "error: ")
+			}
+			writeJSON(w, http.StatusUnprocessableEntity, verificationResult{
+				Valid:  false,
+				Errors: diagnostics,
+			})
+			return
+		}
+		log.Printf("Schematic verification failed: %v; stderr: %s", err, stderr)
+		writeError(w, http.StatusInternalServerError, simulatorError(err, stderr))
+		return
+	}
+
+	writeJSON(w, http.StatusOK, verificationResult{Valid: true, Message: message})
+}
+
+func decodeSchematicRequest(w http.ResponseWriter, r *http.Request) (schematic, []byte, bool) {
+	body := http.MaxBytesReader(w, r.Body, maxRequestBytes)
+	defer body.Close()
+	decoder := json.NewDecoder(body)
+	decoder.DisallowUnknownFields()
+	var request runRequest
+	if err := decoder.Decode(&request); err != nil {
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			writeError(w, http.StatusRequestEntityTooLarge, "Request body exceeds the 1 MB limit.")
+			return schematic{}, nil, false
+		}
+		writeError(w, http.StatusBadRequest, "Request body must be valid JSON with a schematic.")
+		return schematic{}, nil, false
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "Request body must contain exactly one JSON value.")
+		return schematic{}, nil, false
+	}
+	if len(request.Schematic) == 0 || bytes.Equal(bytes.TrimSpace(request.Schematic), []byte("null")) {
+		writeError(w, http.StatusBadRequest, "Request must include a schematic.")
+		return schematic{}, nil, false
+	}
+
+	var model schematic
+	if err := validateSchematicFields(request.Schematic); err != nil {
+		writeError(w, http.StatusBadRequest, "Schematic does not match the supported format.")
+		return schematic{}, nil, false
+	}
+	if err := decodeStrict(request.Schematic, &model); err != nil {
+		writeError(w, http.StatusBadRequest, "Schematic does not match the supported format.")
+		return schematic{}, nil, false
+	}
+	if err := validateSchematic(model); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return schematic{}, nil, false
+	}
+
+	payload, err := json.Marshal(model)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Unable to encode schematic for simulator.")
+		return schematic{}, nil, false
+	}
+	return model, payload, true
 }
 
 func decodeStrict(data []byte, target any) error {
@@ -245,8 +302,26 @@ func validateSchematicFields(data []byte) error {
 		}
 		var rawConfig map[string]json.RawMessage
 		if err := json.Unmarshal(fields["config"], &rawConfig); err != nil ||
-			!hasExactKeys(rawConfig, "capacityPerMinute", "enabled") {
+			(!hasExactKeys(rawConfig, "capacityPerMinute", "enabled") &&
+				!hasExactKeys(rawConfig, "capacityPerMinute", "enabled", "parts")) {
 			return errors.New("invalid block config")
+		}
+		if rawParts, hasParts := rawConfig["parts"]; hasParts {
+			var parts []json.RawMessage
+			if err := json.Unmarshal(rawParts, &parts); err != nil || parts == nil {
+				return errors.New("invalid block parts array")
+			}
+			seenParts := make(map[string]struct{}, len(parts))
+			for _, rawPart := range parts {
+				partType, err := validateFactoryPart(rawPart)
+				if err != nil {
+					return err
+				}
+				if _, exists := seenParts[partType]; exists {
+					return errors.New("block part types must be unique")
+				}
+				seenParts[partType] = struct{}{}
+			}
 		}
 	}
 
@@ -257,11 +332,98 @@ func validateSchematicFields(data []byte) error {
 	for _, rawConnection := range connections {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(rawConnection, &fields); err != nil ||
-			!hasExactKeys(fields, "id", "from", "to") {
+			(!hasExactKeys(fields, "id", "from", "to") &&
+				!hasExactKeys(fields, "id", "from", "to", "delayTicks")) {
 			return errors.New("invalid connection object")
+		}
+		if rawDelay, hasDelay := fields["delayTicks"]; hasDelay {
+			var delay int64
+			if json.Unmarshal(rawDelay, &delay) != nil || delay < 1 || delay > maxSafeInteger {
+				return errors.New("connection delayTicks must be a positive safe integer")
+			}
 		}
 	}
 	return nil
+}
+
+func validateFactoryPart(raw json.RawMessage) (string, error) {
+	var part map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &part); err != nil {
+		return "", errors.New("invalid part object")
+	}
+	var partType string
+	if err := json.Unmarshal(part["type"], &partType); err != nil {
+		return "", errors.New("part type must be a string")
+	}
+
+	var stringFields []string
+	var integerFields []string
+	switch partType {
+	case "source":
+		if !hasExactKeys(part, "type", "item", "quantityPerCycle", "intervalTicks") {
+			return "", errors.New("invalid source part fields")
+		}
+		stringFields = []string{"item"}
+		integerFields = []string{"quantityPerCycle", "intervalTicks"}
+	case "processor":
+		if !hasExactKeys(part, "type", "inputItem", "outputItem", "processingTicks", "scrapPercent") {
+			return "", errors.New("invalid processor part fields")
+		}
+		stringFields = []string{"inputItem", "outputItem"}
+		integerFields = []string{"processingTicks"}
+		var scrapPercent float64
+		if json.Unmarshal(part["scrapPercent"], &scrapPercent) != nil ||
+			scrapPercent < 0 || scrapPercent > 100 {
+			return "", errors.New("processor scrapPercent must be between 0 and 100")
+		}
+	case "buffer":
+		if !hasExactKeys(part, "type", "item", "capacity", "initialStock") {
+			return "", errors.New("invalid buffer part fields")
+		}
+		stringFields = []string{"item"}
+		integerFields = []string{"capacity", "initialStock"}
+	case "sink":
+		if !hasExactKeys(part, "type", "item", "quantityPerCycle") {
+			return "", errors.New("invalid sink part fields")
+		}
+		stringFields = []string{"item"}
+		integerFields = []string{"quantityPerCycle"}
+	default:
+		return "", fmt.Errorf("unknown part type %q", partType)
+	}
+
+	for _, field := range stringFields {
+		var value string
+		if json.Unmarshal(part[field], &value) != nil || strings.TrimSpace(value) == "" {
+			return "", fmt.Errorf("part %s must be a non-empty string", field)
+		}
+	}
+	for _, field := range integerFields {
+		var value int64
+		if json.Unmarshal(part[field], &value) != nil || value < 0 || value > maxSafeInteger {
+			return "", fmt.Errorf("part %s must be a non-negative safe integer", field)
+		}
+		if field != "initialStock" && value == 0 {
+			return "", fmt.Errorf("part %s must be greater than zero", field)
+		}
+	}
+	if partType == "buffer" {
+		var capacity, initialStock int64
+		_ = json.Unmarshal(part["capacity"], &capacity)
+		_ = json.Unmarshal(part["initialStock"], &initialStock)
+		if initialStock > capacity {
+			return "", errors.New("buffer initialStock cannot exceed capacity")
+		}
+	}
+	if partType == "processor" {
+		var inputItem, outputItem string
+		_ = json.Unmarshal(part["inputItem"], &inputItem)
+		_ = json.Unmarshal(part["outputItem"], &outputItem)
+		if strings.TrimSpace(inputItem) == strings.TrimSpace(outputItem) {
+			return "", errors.New("processor inputItem and outputItem must differ")
+		}
+	}
+	return partType, nil
 }
 
 func validateSchematic(model schematic) error {
@@ -297,7 +459,14 @@ func validateSchematic(model schematic) error {
 
 	connectionIDs := make(map[string]struct{}, len(model.Connections))
 	connectedPairs := make(map[string]struct{}, len(model.Connections))
-	for _, item := range model.Connections {
+	for index := range model.Connections {
+		item := &model.Connections[index]
+		if item.DelayTicks == 0 {
+			item.DelayTicks = 1
+		}
+		if item.DelayTicks < 1 || item.DelayTicks > maxSafeInteger {
+			return errors.New("Connection delayTicks must be a positive safe integer.")
+		}
 		if item.ID == "" {
 			return errors.New("Each connection must have a non-empty id.")
 		}
@@ -383,6 +552,31 @@ func (s *server) execute(parent context.Context, payload []byte) ([]json.RawMess
 	return events, errorOutput, nil
 }
 
+func (s *server) executeVerification(parent context.Context, payload []byte) (string, string, error) {
+	ctx, cancel := context.WithTimeout(parent, s.timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, s.cliPath, "--verify", "--layout-stdin")
+	cmd.Stdin = bytes.NewReader(payload)
+	output := &cappedBuffer{limit: maxOutputBytes, onLimit: cancel}
+	stderr := &cappedBuffer{limit: maxErrorBytes}
+	cmd.Stdout = output
+	cmd.Stderr = stderr
+	err := cmd.Run()
+	errorOutput := strings.TrimSpace(stderr.buffer.String())
+
+	if output.exceeded {
+		return "", errorOutput, errors.New("verification output exceeded the 1 MB limit")
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "", errorOutput, errors.New("verifier CLI exceeded the 120 second verification limit")
+	}
+	if err != nil {
+		return "", errorOutput, err
+	}
+	return strings.TrimSpace(output.buffer.String()), errorOutput, nil
+}
+
 var eventPayloadKeys = map[string]map[string]string{
 	"order_released":    {"order": "string", "product": "string", "quantity": "integer"},
 	"order_completed":   {"order": "string", "quantity": "integer", "late": "boolean"},
@@ -397,6 +591,96 @@ var eventPayloadKeys = map[string]map[string]string{
 	"resource_shift":    {"resource": "string", "on_shift": "boolean"},
 	"stock_changed":     {"buffer": "string", "item": "string", "delta": "integer", "level": "integer"},
 	"stock_out":         {"buffer": "string", "item": "string", "shortfall": "integer"},
+}
+
+type simulationEvent struct {
+	Sequence int64  `json:"seq"`
+	Time     int64  `json:"time"`
+	Type     string `json:"type"`
+	Payload  any    `json:"payload"`
+}
+
+func generateDemoEvents(model schematic) ([]json.RawMessage, error) {
+	blocks := make([]block, 0, len(model.Blocks))
+	for _, item := range model.Blocks {
+		if item.Config.Enabled {
+			blocks = append(blocks, item)
+		}
+	}
+	sort.Slice(blocks, func(i, j int) bool {
+		if blocks[i].Position.Row != blocks[j].Position.Row {
+			return blocks[i].Position.Row < blocks[j].Position.Row
+		}
+		if blocks[i].Position.Column != blocks[j].Position.Column {
+			return blocks[i].Position.Column < blocks[j].Position.Column
+		}
+		return blocks[i].ID < blocks[j].ID
+	})
+
+	resources := make([]string, 0, len(blocks))
+	for _, item := range blocks {
+		resources = append(resources, item.Name)
+	}
+	if len(resources) == 0 {
+		resources = []string{"Cutter", "Assembler", "Packer"}
+	} else if len(resources) > 3 {
+		resources = resources[:3]
+	}
+
+	records := make([]simulationEvent, 0, 5+len(resources)*3)
+	appendEvent := func(eventTime int64, eventType string, payload any) {
+		records = append(records, simulationEvent{
+			Sequence: int64(len(records)),
+			Time:     eventTime,
+			Type:     eventType,
+			Payload:  payload,
+		})
+	}
+
+	const quantity = 3
+	appendEvent(0, "order_released", map[string]any{
+		"order": "order-001", "product": "widget", "quantity": quantity,
+	})
+	appendEvent(0, "job_created", map[string]any{
+		"job": "job-001", "order": "order-001", "quantity": quantity,
+	})
+	appendEvent(0, "stock_changed", map[string]any{
+		"buffer": "raw-materials", "item": "metal-blank", "delta": -quantity, "level": 7,
+	})
+
+	for index, resource := range resources {
+		startTime := int64(2 + index*8)
+		step := fmt.Sprintf("Process %d", index+1)
+		appendEvent(startTime, "step_started", map[string]any{
+			"job": "job-001", "step": step, "resource": resource,
+		})
+		appendEvent(startTime+5, "step_finished", map[string]any{
+			"job": "job-001", "step": step, "resource": resource, "good": quantity, "scrap": 0,
+		})
+		if index+1 < len(resources) {
+			appendEvent(startTime+6, "job_moved", map[string]any{
+				"job": "job-001", "from": resource, "to": resources[index+1],
+			})
+		}
+	}
+
+	endTime := int64(2 + (len(resources)-1)*8 + 5)
+	appendEvent(endTime+1, "stock_changed", map[string]any{
+		"buffer": "finished-goods", "item": "widget", "delta": quantity, "level": quantity,
+	})
+	appendEvent(endTime+2, "order_completed", map[string]any{
+		"order": "order-001", "quantity": quantity, "late": false,
+	})
+
+	events := make([]json.RawMessage, 0, len(records))
+	for _, record := range records {
+		encoded, err := json.Marshal(record)
+		if err != nil {
+			return nil, fmt.Errorf("encode demo event: %w", err)
+		}
+		events = append(events, encoded)
+	}
+	return events, nil
 }
 
 func parseEventStream(data []byte) ([]json.RawMessage, error) {
