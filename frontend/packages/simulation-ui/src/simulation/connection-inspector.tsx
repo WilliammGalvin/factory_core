@@ -1,18 +1,14 @@
 import {
   Activity,
   ArrowLeftRight,
-  ArrowRight,
+  ArrowDown,
   Cable,
   Trash2,
   X,
 } from "lucide-react";
 import { useState } from "react";
 import type { SimulationBlock } from "@orbit/sim-view";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "../ui/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 
 export interface ConnectionInspectorProps {
   fromBlock: SimulationBlock;
@@ -67,10 +63,7 @@ export function ConnectionInspector({
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <section
-          aria-labelledby="connection-direction-heading"
-          className="p-4"
-        >
+        <section aria-labelledby="connection-direction-heading" className="p-4">
           <h3
             id="connection-direction-heading"
             className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-neutral-500"
@@ -78,37 +71,40 @@ export function ConnectionInspector({
             <Activity aria-hidden="true" size={14} />
             Direction
           </h3>
-          <div className="flex min-w-0 items-center gap-2 overflow-hidden rounded-lg bg-neutral-50 p-3">
-            <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 flex-col gap-2 rounded-lg bg-neutral-50 p-3">
+            <div className="min-w-0">
+              <p className="text-xs text-neutral-500">From</p>
               <button
                 type="button"
+                title={fromBlock.config.name}
                 onClick={() => onSelectBlock(fromBlock.id)}
-                className="block max-w-full truncate text-left text-sm font-medium text-neutral-900 underline decoration-neutral-300 underline-offset-2 hover:text-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                className="block w-full min-w-0 truncate text-left text-sm font-medium text-neutral-900 hover:text-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
               >
                 {fromBlock.config.name}
               </button>
-              <p className="mt-1 text-xs text-neutral-500">
+              <p className="text-xs text-neutral-500">
                 Position {fromBlock.column + 1}, {fromBlock.row + 1}
               </p>
             </div>
             <div
               aria-hidden="true"
-              className="flex w-10 shrink-0 items-center justify-center text-neutral-500"
+              className="flex items-center gap-2 text-neutral-400"
             >
-              <ArrowRight
-                size={14}
-                strokeWidth={2}
-              />
+              <span className="h-px flex-1 bg-neutral-200" />
+              <ArrowDown size={14} strokeWidth={2} />
+              <span className="h-px flex-1 bg-neutral-200" />
             </div>
-            <div className="min-w-0 flex-1 text-right">
+            <div className="min-w-0">
+              <p className="text-xs text-neutral-500">To</p>
               <button
                 type="button"
+                title={toBlock.config.name}
                 onClick={() => onSelectBlock(toBlock.id)}
-                className="block max-w-full truncate text-right text-sm font-medium text-neutral-900 underline decoration-neutral-300 underline-offset-2 hover:text-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                className="block w-full min-w-0 truncate text-left text-sm font-medium text-neutral-900 hover:text-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
               >
                 {toBlock.config.name}
               </button>
-              <p className="mt-1 text-xs text-neutral-500">
+              <p className="text-xs text-neutral-500">
                 Position {toBlock.column + 1}, {toBlock.row + 1}
               </p>
             </div>

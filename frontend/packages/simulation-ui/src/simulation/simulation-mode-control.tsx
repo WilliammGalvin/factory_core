@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Eye, Pause, Pencil, Play, RotateCcw } from "lucide-react";
 import {
   getPlayedEvents,
@@ -8,16 +8,28 @@ import {
   SimulationState,
   type SimulationPlaybackState,
 } from "@orbit/sim-view";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "../ui/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
+import { EVENT_TONE_CLASSES, formatEvent } from "./event-format";
 
 const MODES = [
-  { state: SimulationState.Edit, label: "Edit", description: "Place and configure blocks, and connect them.", Icon: Pencil },
-  { state: SimulationState.Viewing, label: "View", description: "Inspect the simulation without editing.", Icon: Eye },
-  { state: SimulationState.Running, label: "Run", description: "Run the simulation.", Icon: Play },
+  {
+    state: SimulationState.Edit,
+    label: "Edit",
+    description: "Place and configure blocks, and connect them.",
+    Icon: Pencil,
+  },
+  {
+    state: SimulationState.Viewing,
+    label: "View",
+    description: "Inspect the simulation without editing.",
+    Icon: Eye,
+  },
+  {
+    state: SimulationState.Running,
+    label: "Run",
+    description: "Run the simulation.",
+    Icon: Play,
+  },
 ];
 
 export interface SimulationModeControlProps {
@@ -48,6 +60,7 @@ export function SimulationModeControl({
   onPlaybackSpeedChange,
   onStateChange,
 }: SimulationModeControlProps) {
+  const [eventView, setEventView] = useState<"formatted" | "raw">("formatted");
   const playedEvents = playback ? getPlayedEvents(playback) : [];
   const playbackStart = playback ? getPlaybackStartTime(playback) : 0;
   const playbackEnd = playback ? getPlaybackEndTime(playback) : 0;
@@ -164,7 +177,9 @@ export function SimulationModeControl({
               max={playbackEnd}
               step="0.1"
               value={playback.currentTime}
-              disabled={playback.events.length === 0 || playbackStart === playbackEnd}
+              disabled={
+                playback.events.length === 0 || playbackStart === playbackEnd
+              }
               onChange={(event) =>
                 onPlaybackSeek(Number(event.currentTarget.value))
               }
@@ -177,26 +192,74 @@ export function SimulationModeControl({
           </div>
 
           {playback.events.length > 0 ? (
-            <ol
-              aria-label="Replayed simulation events"
-              aria-live="polite"
-              className="mt-3 max-h-52 space-y-2 overflow-auto border-t border-neutral-100 pt-2"
-            >
-              {playedEvents.map((event) => (
-                <li
-                  key={event.seq}
-                  className="rounded border border-neutral-200 bg-neutral-50 p-2"
-                >
-                  <div className="flex items-center justify-between gap-3 font-medium">
-                    <span>{event.type.replace(/_/g, " ")}</span>
-                    <span className="shrink-0 font-mono">t={event.time}</span>
-                  </div>
-                  <pre className="mt-1 whitespace-pre-wrap break-words font-mono">
-                    {JSON.stringify(event.payload)}
-                  </pre>
-                </li>
-              ))}
-            </ol>
+            <div className="mt-3 border-t border-neutral-100 pt-2">
+              <div
+                role="group"
+                aria-label="Event display format"
+                className="mb-2 inline-flex rounded-md border border-neutral-200 bg-neutral-50 p-0.5"
+              >
+                {(["formatted", "raw"] as const).map((view) => (
+                  <button
+                    key={view}
+                    type="button"
+                    aria-pressed={eventView === view}
+                    onClick={() => setEventView(view)}
+                    className={`rounded px-2 py-1 text-xs font-medium transition-colors ${
+                      eventView === view
+                        ? "bg-white text-indigo-700 shadow-sm"
+                        : "text-neutral-500 hover:text-neutral-800"
+                    }`}
+                  >
+                    {view === "formatted" ? "Formatted" : "Raw"}
+                  </button>
+                ))}
+              </div>
+              <ol
+                aria-label="Replayed simulation events"
+                aria-live="polite"
+                className="max-h-52 space-y-2 overflow-auto"
+              >
+                {playedEvents.map((event) => {
+                  if (eventView === "raw") {
+                    return (
+                      <li
+                        key={event.seq}
+                        className="rounded border border-neutral-200 bg-neutral-50 p-2"
+                      >
+                        <div className="flex items-center justify-between gap-3 font-medium">
+                          <span>{event.type.replace(/_/g, " ")}</span>
+                          <span className="shrink-0 font-mono">
+                            t={event.time}
+                          </span>
+                        </div>
+                        <pre className="mt-1 whitespace-pre-wrap break-words font-mono">
+                          {JSON.stringify(event.payload)}
+                        </pre>
+                      </li>
+                    );
+                  }
+                  const formatted = formatEvent(event);
+                  return (
+                    <li
+                      key={event.seq}
+                      className={`rounded border border-l-4 border-neutral-200 bg-white px-2.5 py-2 ${EVENT_TONE_CLASSES[formatted.tone]}`}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="font-semibold text-neutral-900">
+                          {formatted.title}
+                        </span>
+                        <span className="shrink-0 font-mono text-neutral-500">
+                          t={event.time}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 break-words text-neutral-600">
+                        {formatted.summary}
+                      </p>
+                    </li>
+                  );
+                })}
+              </ol>
+            </div>
           ) : (
             <p className="mt-3 border-t border-neutral-100 pt-2 text-neutral-500">
               No events were emitted for this run.
