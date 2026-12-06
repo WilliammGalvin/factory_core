@@ -25,8 +25,13 @@ test("demo path: load sample, save, run, and replay events", async ({
     .click();
   const playback = page.getByRole("region", { name: "Simulation playback" });
   await expect(playback).toBeVisible({ timeout: 60_000 });
-  const events = playback.getByLabel("Replayed simulation events");
+  await playback.getByRole("button", { name: /View events/ }).click();
+  const eventsDialog = page.getByRole("dialog", { name: "Replayed events" });
+  await expect(eventsDialog).toBeVisible();
+  const events = eventsDialog.getByLabel("Replayed simulation events");
   await expect(events).toContainText("Order released");
+  await eventsDialog.getByRole("button", { name: "Close replayed events" }).click();
+  await expect(eventsDialog).toBeHidden();
 
   await playback.getByRole("button", { name: "Play replay" }).click();
   await expect(playback.getByText(/\d+\/\d+ events/)).toContainText(
