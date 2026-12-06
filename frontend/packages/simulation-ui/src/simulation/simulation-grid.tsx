@@ -925,7 +925,7 @@ export function SimulationGrid({
             </h3>
             <ul className="mt-2 space-y-1.5 text-neutral-600">
               <li>Left-click an empty cell to place a block.</li>
-              <li>Left-click a block to inspect its settings and statistics.</li>
+              <li>Left-click a block or wire to inspect it.</li>
               <li>Right-click a source block, then a destination block to connect them.</li>
               <li>Right-click empty space to cancel a pending connection.</li>
               <li>Click a connection to inspect its direction; its arrow points from source to destination.</li>

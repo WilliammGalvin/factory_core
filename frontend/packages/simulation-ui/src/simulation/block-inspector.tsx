@@ -114,8 +114,8 @@ export function BlockInspector({
             <p className="text-xs text-neutral-500">
               {blockNumber === null
                 ? totalBlocks === 0
-                  ? "Empty grid — place a block to begin"
-                  : `${totalBlocks} ${totalBlocks === 1 ? "block" : "blocks"} on the grid — select one to inspect`
+                  ? "Empty grid"
+                  : `${totalBlocks} ${totalBlocks === 1 ? "block" : "blocks"}`
                 : `Block ${blockNumber}`}
             </p>
           </div>
@@ -394,7 +394,7 @@ export function BlockInspector({
             Select an item to inspect
           </p>
           <p className="mt-1 text-xs leading-relaxed text-neutral-500">
-            Click a block or connection to view its details.
+            Click a block or wire to inspect it.
           </p>
         </div>
       )}
