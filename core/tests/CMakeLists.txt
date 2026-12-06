@@ -1,3 +1,4 @@
 add_executable(factory_schematic_test schematic_test.cpp)
 target_link_libraries(factory_schematic_test PRIVATE factory::core factory_cli_arguments)
 add_test(NAME factory_schematic_test COMMAND factory_schematic_test)
+set_tests_properties(factory_schematic_test PROPERTIES ENVIRONMENT "FACTORY_TESTDATA_DIR=${CMAKE_SOURCE_DIR}/../testdata/schematics")

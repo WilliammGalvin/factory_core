@@ -5,7 +5,10 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string_view>
 #include <vector>
 
@@ -233,4 +236,31 @@ int main() {
       std::count(event_stream.begin(), event_stream.end(), '\n') ==
           static_cast<std::ptrdiff_t>(log.size()),
       "NDJSON serialization writes one newline-terminated event per record");
+
+  const char *testdata = std::getenv("FACTORY_TESTDATA_DIR");
+  const std::filesystem::path fixture_dir =
+      testdata != nullptr
+          ? std::filesystem::path(testdata)
+          : std::filesystem::path("../../../testdata/schematics");
+  require(std::filesystem::is_directory(fixture_dir),
+          "shared contract fixtures are present");
+  std::size_t fixture_count = 0;
+  for (const auto &entry : std::filesystem::directory_iterator(fixture_dir)) {
+    if (entry.path().extension() != ".json")
+      continue;
+    const std::string name = entry.path().filename().string();
+    const bool expects_valid = name.rfind("valid-", 0) == 0;
+    require(expects_valid || name.rfind("invalid-", 0) == 0,
+            "contract fixture filename encodes validity");
+    std::ifstream input(entry.path());
+    require(static_cast<bool>(input), "contract fixture is readable");
+    std::ostringstream text;
+    text << input.rdbuf();
+    const factory::parse_result<factory::schematic> parsed_fixture =
+        factory::parse_schematic(text.str());
+    ++fixture_count;
+    require(parsed_fixture.value.has_value() == expects_valid,
+            "contract fixture matches the shared validity verdict");
+  }
+  require(fixture_count >= 9, "all shared contract fixtures are exercised");
 }
