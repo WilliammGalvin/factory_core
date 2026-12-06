@@ -826,16 +826,18 @@ export function FactorySimulationEditor({
     if (!inspectedBlock) {
       return;
     }
+    handleDeleteBlockById(inspectedBlock.id);
+  }
 
+  function handleDeleteBlockById(blockId: string) {
     const current = modelRef.current;
     const block = current.blocks.find(
-      (candidate) => candidate.id === inspectedBlock.id,
+      (candidate) => candidate.id === blockId,
     );
     if (!block) {
       return;
     }
 
-    const blockId = block.id;
     const connectedWires = current.wires.filter(
       (wire) => wire.from === blockId || wire.to === blockId,
     );
@@ -850,10 +852,12 @@ export function FactorySimulationEditor({
       wires: connectedWires,
     });
     commitModel(nextModel);
-    setSelectedBlockId((current) => (current === blockId ? null : current));
-    setHoveredBlockId((current) => (current === blockId ? null : current));
-    setMovingBlockId((current) => (current === blockId ? null : current));
-    setPendingSourceId((current) => (current === blockId ? null : current));
+    setSelectedBlockId((currentId) => (currentId === blockId ? null : currentId));
+    setHoveredBlockId((currentId) => (currentId === blockId ? null : currentId));
+    setMovingBlockId((currentId) => (currentId === blockId ? null : currentId));
+    setPendingSourceId((currentId) => (currentId === blockId ? null : currentId));
+    setSelectedWireId(null);
+    setSaveMessage(`Deleted ${block.config.name}. Press Ctrl+Z to undo.`);
   }
 
   function handleWireBlock(blockId: string) {
@@ -1134,8 +1138,12 @@ export function FactorySimulationEditor({
         <SimulationGrid
           model={model}
           state={state}
-          playbackEvents={playback?.events ?? []}
-          playbackTime={playback?.currentTime ?? 0}
+          playbackEvents={
+            state === SimulationState.Running ? (playback?.events ?? []) : []
+          }
+          playbackTime={
+            state === SimulationState.Running ? (playback?.currentTime ?? 0) : 0
+          }
           pendingSourceId={pendingSourceId}
           movingBlockId={movingBlockId}
           activeBlockId={inspectedBlock?.id ?? null}
@@ -1143,6 +1151,7 @@ export function FactorySimulationEditor({
           onPlace={handlePlace}
           onMoveBlock={handleMoveBlock}
           onWireBlock={handleWireBlock}
+          onDeleteBlock={handleDeleteBlockById}
           onSelectBlock={handleSelectBlock}
           onSelectWire={handleSelectWire}
           onHoverBlock={setHoveredBlockId}

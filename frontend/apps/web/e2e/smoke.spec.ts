@@ -34,4 +34,42 @@ test("demo path: load sample, save, run, and replay events", async ({
 
   await playback.getByRole("button", { name: "Play replay" }).click();
   await expect(playback.getByText(/events$/)).toContainText(/\d+\/\d+ events/);
+
+  // Leaving Run mode clears playback visuals from the grid.
+  await page
+    .getByRole("group", { name: "Simulation mode" })
+    .getByRole("button", { name: "Edit" })
+    .click();
+  await expect(page.getByLabel(/Workpiece/)).toBeHidden();
+
+  // Dragging a picked-up block onto the trash deletes it (undoable).
+  await expect(page.getByText("3 placed")).toBeVisible();
+  const block = page.locator("[data-simulation-block]").first();
+  const box = await block.boundingBox();
+  if (!box) {
+    throw new Error("expected a draggable block on the grid");
+  }
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 80, box.y + 80, { steps: 5 });
+  await expect(page.getByText("Drop here to delete")).toBeVisible();
+  const trash = page.getByText(/Drop here to delete|Release to delete/);
+  const trashBox = await trash.boundingBox();
+  if (!trashBox) {
+    throw new Error("expected the trash drop-zone while dragging");
+  }
+  await page.mouse.move(
+    trashBox.x + trashBox.width / 2,
+    trashBox.y + trashBox.height / 2,
+    { steps: 5 },
+  );
+  await expect(page.getByText("Release to delete")).toBeVisible();
+  await page.mouse.up();
+  await expect(page.getByText("2 placed")).toBeVisible();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Deleted" }),
+  ).toContainText("Press Ctrl+Z to undo");
+
+  await page.keyboard.press("Control+z");
+  await expect(page.getByText("3 placed")).toBeVisible();
 });

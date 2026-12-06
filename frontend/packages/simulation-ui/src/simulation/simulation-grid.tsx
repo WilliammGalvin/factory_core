@@ -17,7 +17,7 @@ import {
   type SimulationEvent,
   type SimulationModel,
 } from "@orbit/sim-view";
-import { Info, X } from "lucide-react";
+import { Info, Trash2, X } from "lucide-react";
 import {
   Tooltip,
   TooltipContent,
@@ -46,6 +46,7 @@ export interface SimulationGridProps {
   onPlace(position: GridPosition): void;
   onMoveBlock(blockId: string, position: GridPosition): void;
   onWireBlock(blockId: string): void;
+  onDeleteBlock(blockId: string): void;
   onSelectBlock(blockId: string): void;
   onSelectWire(wireId: string): void;
   onHoverBlock(blockId: string): void;
@@ -125,12 +126,14 @@ export function SimulationGrid({
   onPlace,
   onMoveBlock,
   onWireBlock,
+  onDeleteBlock,
   onSelectBlock,
   onSelectWire,
   onHoverBlock,
   onCancelWire,
 }: SimulationGridProps) {
   const gridRef = useRef<HTMLDivElement>(null);
+  const trashRef = useRef<HTMLDivElement>(null);
   const panPointer = useRef<PanPointer | null>(null);
   const blockDrag = useRef<BlockDrag | null>(null);
   const spaceHeld = useRef(false);
@@ -139,6 +142,7 @@ export function SimulationGrid({
     blockId: string;
     position: GridPosition;
   } | null>(null);
+  const [dragOverTrash, setDragOverTrash] = useState(false);
   const [camera, setCamera] = useState<Camera>({
     zoom: 1,
     panX: 0,
@@ -470,12 +474,24 @@ export function SimulationGrid({
     }
   }
 
+  function isOverTrash(clientX: number, clientY: number) {
+    const rect = trashRef.current?.getBoundingClientRect();
+    return (
+      !!rect &&
+      clientX >= rect.left &&
+      clientX <= rect.right &&
+      clientY >= rect.top &&
+      clientY <= rect.bottom
+    );
+  }
+
   function startBlockDrag(blockId: string, event: PointerEvent<HTMLButtonElement>) {
     if (!interactive || event.button !== 0) {
       return;
     }
     event.preventDefault();
     event.stopPropagation();
+    setDragOverTrash(false);
     blockDrag.current = {
       blockId,
       pointerId: event.pointerId,
@@ -500,6 +516,7 @@ export function SimulationGrid({
     if (position) {
       setDragPreview({ blockId: drag.blockId, position });
     }
+    setDragOverTrash(isOverTrash(event.clientX, event.clientY));
   }
 
   function finishBlockDrag(event: PointerEvent<HTMLButtonElement>) {
@@ -510,11 +527,16 @@ export function SimulationGrid({
 
     blockDrag.current = null;
     setDragPreview(null);
+    setDragOverTrash(false);
     if (drag.moved) {
       suppressClick.current = true;
-      const position = getPositionFromClientPoint(event.clientX, event.clientY);
-      if (position) {
-        onMoveBlock(drag.blockId, position);
+      if (isOverTrash(event.clientX, event.clientY)) {
+        onDeleteBlock(drag.blockId);
+      } else {
+        const position = getPositionFromClientPoint(event.clientX, event.clientY);
+        if (position) {
+          onMoveBlock(drag.blockId, position);
+        }
       }
     }
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -529,6 +551,7 @@ export function SimulationGrid({
     }
     blockDrag.current = null;
     setDragPreview(null);
+    setDragOverTrash(false);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
@@ -950,6 +973,22 @@ export function SimulationGrid({
           <TooltipContent side="bottom">Zoom in</TooltipContent>
         </Tooltip>
       </div>
+      {dragPreview && (
+        <div
+          ref={trashRef}
+          aria-hidden="true"
+          className={`pointer-events-none absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border-2 px-4 py-2 text-xs font-semibold shadow-lg transition-all ${
+            dragOverTrash
+              ? "scale-110 border-red-600 bg-red-600 text-white"
+              : "border-dashed border-red-400 bg-white/95 text-red-700"
+          }`}
+        >
+          <Trash2 aria-hidden="true" size={16} />
+          <span>
+            {dragOverTrash ? "Release to delete" : "Drop here to delete"}
+          </span>
+        </div>
+      )}
     </div>
   );
 }
