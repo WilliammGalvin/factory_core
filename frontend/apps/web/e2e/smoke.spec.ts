@@ -73,3 +73,12 @@ test("demo path: load sample, save, run, and replay events", async ({
   await page.keyboard.press("Control+z");
   await expect(page.getByText("3 placed")).toBeVisible();
 });
+
+test("dark mode applies without breaking the editor", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  await expect(page.locator("[data-theme='dark']")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Load sample" }),
+  ).toBeVisible();
+});

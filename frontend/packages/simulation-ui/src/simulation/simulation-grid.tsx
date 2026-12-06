@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useEffect,
   useRef,
   useState,
@@ -731,9 +732,10 @@ export function SimulationGrid({
         </svg>
 
       {model.blocks.map((block, index) => {
-        const displayedPosition =
-          dragPreview?.blockId === block.id ? dragPreview.position : block;
+        const isDragging = dragPreview?.blockId === block.id;
+        const displayedPosition = isDragging ? dragPreview.position : block;
         const point = positionToPoint(displayedPosition, GRID);
+        const originPoint = positionToPoint(block, GRID);
         const blockType = getBlockType(block.config);
         const roleColor = BLOCK_TYPE_COLORS[blockType];
         const selected =
@@ -748,7 +750,18 @@ export function SimulationGrid({
         }[machineState];
 
         return (
-          <Tooltip key={block.id}>
+          <Fragment key={block.id}>
+            {isDragging && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute z-0 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border-2 border-dashed border-neutral-400"
+                style={{
+                  left: `${400 + originPoint.x}px`,
+                  top: `${300 + originPoint.y}px`,
+                }}
+              />
+            )}
+            <Tooltip>
             <TooltipTrigger asChild>
               <button
                 data-simulation-block
@@ -817,6 +830,7 @@ export function SimulationGrid({
               )}
             </TooltipContent>
           </Tooltip>
+          </Fragment>
         );
       })}
       {workpiecePosition && workpiece && (

@@ -44,6 +44,7 @@ import {
 } from "./block-inspector";
 import { ConnectionInspector } from "./connection-inspector";
 import { SimulationFrame } from "./simulation-frame";
+import { SimulationPlaybackPanel } from "./simulation-playback-panel";
 import { SimulationGrid } from "./simulation-grid";
 import { SimulationModeControl } from "./simulation-mode-control";
 import { NewPartDialog, PartEditor } from "./part-editor";
@@ -1157,6 +1158,7 @@ export function FactorySimulationEditor({
           onHoverBlock={setHoveredBlockId}
           onCancelWire={() => setPendingSourceId(null)}
         />
+      <div className="flex max-h-[600px] min-h-0 w-72 shrink-0 flex-col gap-3 overflow-y-auto">
         {inspectedWire && wireFromBlock && wireToBlock ? (
           <ConnectionInspector
             fromBlock={wireFromBlock}
@@ -1206,6 +1208,36 @@ export function FactorySimulationEditor({
             onSaveTemplate={handleSaveTemplate}
           />
         )}
+        {state === SimulationState.Running && playback && (
+          <SimulationPlaybackPanel
+            playback={playback}
+            onPlaybackToggle={() =>
+              setPlayback((current) =>
+                current
+                  ? setPlaybackPlaying(current, !current.isPlaying)
+                  : current,
+              )
+            }
+            onPlaybackSeek={(time) =>
+              setPlayback((current) =>
+                current ? seekPlayback(current, time) : current,
+              )
+            }
+            onPlaybackRestart={() =>
+              setPlayback((current) =>
+                current
+                  ? seekPlayback(current, getPlaybackStartTime(current))
+                  : current,
+              )
+            }
+            onPlaybackSpeedChange={(speed) =>
+              setPlayback((current) =>
+                current ? setPlaybackSpeed(current, speed) : current,
+              )
+            }
+          />
+        )}
+      </div>
       </div>
       <section
         aria-label="Configuration blocks"
@@ -1721,29 +1753,6 @@ export function FactorySimulationEditor({
           </>
         }
         runFeedback={runFeedback}
-        playback={playback}
-        onPlaybackToggle={() =>
-          setPlayback((current) =>
-            current
-              ? setPlaybackPlaying(current, !current.isPlaying)
-              : current,
-          )
-        }
-        onPlaybackSeek={(time) =>
-          setPlayback((current) => (current ? seekPlayback(current, time) : current))
-        }
-        onPlaybackRestart={() =>
-          setPlayback((current) =>
-            current
-              ? seekPlayback(current, getPlaybackStartTime(current))
-              : current,
-          )
-        }
-        onPlaybackSpeedChange={(speed) =>
-          setPlayback((current) =>
-            current ? setPlaybackSpeed(current, speed) : current,
-          )
-        }
         onStateChange={handleModeChange}
       />
       {loadingMessage && (
