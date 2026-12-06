@@ -44,6 +44,7 @@ export interface SimulationGridProps {
   movingBlockId: string | null;
   activeBlockId: string | null;
   activeWireId: string | null;
+  expandToFill?: boolean;
   onPlace(position: GridPosition): void;
   onMoveBlock(blockId: string, position: GridPosition): void;
   onWireBlock(blockId: string): void;
@@ -128,6 +129,7 @@ export function SimulationGrid({
   onMoveBlock,
   onWireBlock,
   onDeleteBlock,
+  expandToFill = false,
   onSelectBlock,
   onSelectWire,
   onHoverBlock,
@@ -602,6 +604,7 @@ export function SimulationGrid({
       ref={gridRef}
       data-simulation-grid
       data-sim-state={state}
+      data-fullscreen={expandToFill ? "true" : "false"}
       onClick={handleGridClick}
       onClickCapture={(event) => {
         if (suppressClick.current) {
@@ -615,7 +618,11 @@ export function SimulationGrid({
       onPointerMove={handlePointerMove}
       onPointerUp={finishPan}
       onPointerCancel={finishPan}
-      className={`relative h-full max-h-[600px] w-auto max-w-[calc(100%-304px)] shrink-0 aspect-[4/3] touch-none overflow-hidden rounded-lg border border-neutral-300 bg-white ${
+      className={`relative h-full touch-none overflow-hidden rounded-lg border border-neutral-300 bg-white ${
+        expandToFill
+          ? "w-full max-w-none aspect-auto"
+          : "w-auto max-w-[calc(100%-304px)] shrink-0 aspect-[4/3] max-h-[600px]"
+      } ${
         panPointer.current
           ? "cursor-grabbing"
           : movingBlockId

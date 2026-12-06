@@ -52,6 +52,8 @@ import type { RunFeedback } from "./simulation-mode-control";
 import {
   FlaskConical,
   Download,
+  Maximize,
+  Minimize,
   Moon,
   Plus,
   Save,
@@ -185,6 +187,7 @@ export function FactorySimulationEditor({
   const [settings, setSettings] = useState(DEFAULT_EDITOR_SETTINGS);
   const [sampleLoadPending, setSampleLoadPending] = useState(false);
   const [playback, setPlayback] = useState<SimulationPlaybackState | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
   const undoStack = useRef<EditorUndoAction[]>([]);
   const [pendingSourceId, setPendingSourceId] = useState<string | null>(null);
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
@@ -534,6 +537,10 @@ export function FactorySimulationEditor({
   useEffect(() => {
     function handleEditorShortcuts(event: KeyboardEvent) {
       if (event.key === "Escape" && !isTextEntry(event.target)) {
+        if (fullscreen) {
+          setFullscreen(false);
+          return;
+        }
         setPendingSourceId(null);
         setPlacementTemplateId(null);
         setConfirmClear(false);
@@ -651,7 +658,7 @@ export function FactorySimulationEditor({
 
     window.addEventListener("keydown", handleEditorShortcuts);
     return () => window.removeEventListener("keydown", handleEditorShortcuts);
-  }, [inspectedBlock, settings, state]);
+  }, [inspectedBlock, settings, state, fullscreen]);
 
   function handlePlace(position: GridPosition) {
     const template = templates.find(
@@ -1137,7 +1144,11 @@ export function FactorySimulationEditor({
     >
       <div
         onMouseLeave={clearInspectorHover}
-        className="absolute left-1/2 top-14 bottom-36 flex w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 min-h-0 items-center justify-center gap-4"
+        className={
+          fullscreen
+            ? "absolute inset-0 flex min-h-0 items-center justify-center"
+            : "absolute left-1/2 top-14 bottom-36 flex w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 min-h-0 items-center justify-center gap-4"
+        }
       >
         <SimulationGrid
           model={model}
@@ -1152,6 +1163,7 @@ export function FactorySimulationEditor({
           movingBlockId={movingBlockId}
           activeBlockId={inspectedBlock?.id ?? null}
           activeWireId={selectedWireId}
+          expandToFill={fullscreen}
           onPlace={handlePlace}
           onMoveBlock={handleMoveBlock}
           onWireBlock={handleWireBlock}
@@ -1161,6 +1173,13 @@ export function FactorySimulationEditor({
           onHoverBlock={setHoveredBlockId}
           onCancelWire={() => setPendingSourceId(null)}
         />
+        <div
+          className={
+            fullscreen
+              ? "absolute right-4 top-1/2 z-20 max-h-[calc(100%-2rem)] -translate-y-1/2 overflow-y-auto"
+              : "contents"
+          }
+        >
         {inspectedWire && wireFromBlock && wireToBlock ? (
           <ConnectionInspector
             fromBlock={wireFromBlock}
@@ -1210,6 +1229,7 @@ export function FactorySimulationEditor({
             onSaveTemplate={handleSaveTemplate}
           />
         )}
+        </div>
       </div>
       {state === SimulationState.Running ? (
         playback ? (
@@ -1754,6 +1774,19 @@ export function FactorySimulationEditor({
                 <span className="mx-1 h-6 w-px shrink-0 bg-neutral-200" />
               </>
             )}
+            <button
+              type="button"
+              aria-label={fullscreen ? "Exit full screen grid" : "Enter full screen grid"}
+              title={fullscreen ? "Exit full screen grid" : "Enter full screen grid"}
+              onClick={() => setFullscreen((value) => !value)}
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50"
+            >
+              {fullscreen ? (
+                <Minimize aria-hidden="true" size={15} />
+              ) : (
+                <Maximize aria-hidden="true" size={15} />
+              )}
+            </button>
             <button
               type="button"
               aria-label={

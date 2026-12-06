@@ -70,6 +70,39 @@ test("demo path: load sample, save, run, and replay events", async ({
 
   await page.keyboard.press("Control+z");
   await expect(page.getByText("3 placed")).toBeVisible();
+
+  // Full screen grid keeps build controls floating and exits cleanly.
+  await page.getByRole("button", { name: "Enter full screen grid" }).click();
+  await expect(
+    page.locator('[data-simulation-grid][data-fullscreen="true"]'),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Load sample" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("complementary", { name: "Inspector" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Exit full screen grid" }).click();
+  await expect(
+    page.locator('[data-simulation-grid][data-fullscreen="false"]'),
+  ).toBeVisible();
+
+  // Full screen Run keeps grid, inspector, and playback controls.
+  await page
+    .getByRole("group", { name: "Simulation mode" })
+    .getByRole("button", { name: "Run" })
+    .click();
+  await expect(
+    page.getByRole("region", { name: "Simulation playback" }),
+  ).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Enter full screen grid" }).click();
+  await expect(
+    page.locator('[data-simulation-grid][data-fullscreen="true"]'),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Simulation playback" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Exit full screen grid" }).click();
 });
 
 test("dark mode applies without breaking the editor", async ({ page }) => {
