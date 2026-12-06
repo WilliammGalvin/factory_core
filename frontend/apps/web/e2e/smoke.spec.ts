@@ -41,6 +41,7 @@ test("demo path: load sample, save, run, and replay events", async ({
     .getByRole("button", { name: "Edit" })
     .click();
   await expect(page.getByLabel(/Workpiece/)).toBeHidden();
+  await expect(page.getByText("Run the simulation to enable playback")).toBeVisible();
 
   // Dragging a picked-up block onto the trash deletes it (undoable).
   await expect(page.getByText("3 placed")).toBeVisible();

@@ -1158,7 +1158,7 @@ export function FactorySimulationEditor({
           onHoverBlock={setHoveredBlockId}
           onCancelWire={() => setPendingSourceId(null)}
         />
-      <div className="flex max-h-[600px] min-h-0 w-72 shrink-0 flex-col gap-3 overflow-y-auto">
+      <div className="flex h-full max-h-[600px] min-h-0 w-72 shrink-0 flex-col gap-3 overflow-hidden">
         {inspectedWire && wireFromBlock && wireToBlock ? (
           <ConnectionInspector
             fromBlock={wireFromBlock}
@@ -1208,7 +1208,8 @@ export function FactorySimulationEditor({
             onSaveTemplate={handleSaveTemplate}
           />
         )}
-        {state === SimulationState.Running && playback && (
+        <div className="h-[360px] shrink-0">
+        {state === SimulationState.Running && playback ? (
           <SimulationPlaybackPanel
             playback={playback}
             onPlaybackToggle={() =>
@@ -1236,7 +1237,18 @@ export function FactorySimulationEditor({
               )
             }
           />
+        ) : (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-neutral-300 bg-white p-4 text-center shadow-lg">
+            <p className="text-xs font-semibold text-neutral-700">
+              Run controls
+            </p>
+            <p className="text-xs text-neutral-500">
+              Run the simulation to enable playback, seeking, and the
+              event timeline.
+            </p>
+          </div>
         )}
+        </div>
       </div>
       </div>
       <section

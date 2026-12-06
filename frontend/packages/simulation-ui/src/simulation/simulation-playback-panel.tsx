@@ -34,7 +34,7 @@ export function SimulationPlaybackPanel({
   return (
     <section
       aria-label="Simulation playback"
-      className="w-72 shrink-0 rounded-xl border border-neutral-200 bg-white p-3 text-xs text-neutral-700 shadow-lg"
+      className="h-full w-72 shrink-0 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-3 text-xs text-neutral-700 shadow-lg"
     >
       <div className="flex flex-wrap items-center gap-2">
         <button
