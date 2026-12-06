@@ -1175,7 +1175,7 @@ export function FactorySimulationEditor({
         <div
           className={
             fullscreen
-              ? "absolute right-4 top-1/2 z-20 max-h-[calc(100%-2rem)] -translate-y-1/2 overflow-y-auto [&>aside]:max-h-none [&>aside]:w-80"
+              ? "absolute bottom-4 right-4 top-4 z-20 overflow-y-auto [&>aside]:max-h-none [&>aside]:w-80"
               : "contents"
           }
         >

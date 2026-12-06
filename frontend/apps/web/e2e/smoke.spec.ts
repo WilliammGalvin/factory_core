@@ -83,9 +83,9 @@ test("demo path: load sample, save, run, and replay events", async ({
   ).toBeVisible();
   const fsInspector = page.getByRole("complementary", { name: "Inspector" });
   await expect(fsInspector).toBeVisible();
-  expect(
-    await fsInspector.boundingBox().then((box) => box?.width),
-  ).toBeGreaterThan(300);
+  const fsInspectorBox = await fsInspector.boundingBox();
+  expect(fsInspectorBox?.width).toBeGreaterThan(300);
+  expect(fsInspectorBox?.height).toBeGreaterThan(500);
   await expect(
     page.getByRole("button", { name: "Load sample" }),
   ).toBeVisible();
