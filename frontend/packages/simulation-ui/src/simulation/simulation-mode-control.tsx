@@ -105,7 +105,8 @@ export function SimulationModeControl({
           {toolbar}
         </div>
       </div>
-      {state === SimulationState.Running && runFeedback && (
+      {(state === SimulationState.Running || runFeedback?.status === "error") &&
+        runFeedback && (
         <div
           role={runFeedback.status === "error" ? "alert" : "status"}
           aria-live={runFeedback.status === "error" ? "assertive" : "polite"}

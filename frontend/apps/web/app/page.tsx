@@ -2,7 +2,7 @@ import { FactorySimulationEditor } from "@orbit/simulation-ui";
 
 export default function Page() {
   const apiBaseUrl =
-    process.env.NEXT_PUBLIC_FACTORY_GO_API_URL ?? "http://127.0.0.1:8080";
+    process.env.NEXT_PUBLIC_FACTORY_GO_API_URL ?? "http://localhost:8080";
   const runEndpoint = new URL("/api/v1/runs", apiBaseUrl).toString();
   const verifyEndpoint = new URL("/api/v1/verify", apiBaseUrl).toString();
 

@@ -18,6 +18,7 @@ import {
   moveBlock,
   PLAYBACK_SPEEDS,
   parseEditorStorage,
+  parseSchematicModel,
   placeBlock,
   restoreBlock,
   reverseWire,
@@ -49,12 +50,14 @@ import { NewPartDialog, PartEditor } from "./part-editor";
 import type { RunFeedback } from "./simulation-mode-control";
 import {
   FlaskConical,
+  Download,
   Moon,
   Plus,
   Save,
   Settings2,
   Sun,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 
@@ -75,7 +78,7 @@ interface EditorSettings {
 }
 
 const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
-  verifyDesignOnSave: false,
+  verifyDesignOnSave: true,
   confirmBeforeLoadSample: true,
   defaultPlaybackSpeed: 1,
   darkMode: false,
@@ -83,6 +86,26 @@ const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
 
 function isPlaybackSpeed(value: unknown): value is (typeof PLAYBACK_SPEEDS)[number] {
   return PLAYBACK_SPEEDS.some((speed) => speed === value);
+}
+
+const API_STARTUP_HINT =
+  "open http://localhost:3000, ensure Go API on :8080 with FACTORY_ALLOWED_ORIGIN=http://localhost:3000.";
+
+function getApiBase(endpoint: string): string {
+  try {
+    return new URL(endpoint).origin;
+  } catch {
+    return "";
+  }
+}
+
+function getHealthUrl(endpoint: string): string | undefined {
+  const base = getApiBase(endpoint);
+  return base ? `${base}/healthz` : undefined;
+}
+
+function withApiHint(endpoint: string, detail: string): string {
+  return `${detail} (endpoint: ${endpoint}). ${API_STARTUP_HINT}`;
 }
 
 function isBlockType(value: string): value is BlockType {
@@ -176,6 +199,7 @@ export function FactorySimulationEditor({
   const [addTemplateError, setAddTemplateError] = useState("");
   const addTemplateDialogRef = useRef<HTMLDialogElement>(null);
   const settingsDialogRef = useRef<HTMLDialogElement>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
   const [selectedWireId, setSelectedWireId] = useState<string | null>(null);
   const nextBlockId = useRef(1);
   const nextWireId = useRef(1);
@@ -200,8 +224,13 @@ export function FactorySimulationEditor({
         setModel(saved.model);
         setTemplates(saved.templates);
         setPartTemplates(saved.parts);
-      } else if (serialized) {
-        setSaveMessage("Saved design is invalid; starting with an empty grid.");
+      } else {
+        const demo = createDemoSimulationModel();
+        modelRef.current = demo;
+        setModel(demo);
+        if (serialized) {
+          setSaveMessage("Saved design is invalid; loaded the sample line instead.");
+        }
       }
     } catch {
       setSaveMessage("Could not load the saved design from browser storage.");
@@ -239,6 +268,39 @@ export function FactorySimulationEditor({
       setLoadingMessage(null);
     }
   }, []);
+
+  useEffect(() => {
+    const healthUrl = getHealthUrl(runEndpoint) ?? getHealthUrl(verifyEndpoint);
+    if (!healthUrl) {
+      return;
+    }
+    let cancelled = false;
+    void fetch(healthUrl)
+      .then((response) => {
+        if (!cancelled && !response.ok) {
+          setSaveMessage((previous) =>
+            previous
+              ? previous
+              : withApiHint(
+                  healthUrl,
+                  `Go API health check failed with status ${response.status}`,
+                ),
+          );
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSaveMessage((previous) =>
+            previous
+              ? previous
+              : withApiHint(healthUrl, "Cannot reach the Go API"),
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [runEndpoint, verifyEndpoint]);
 
   useEffect(() => {
     if (!playback?.isPlaying) {
@@ -320,11 +382,21 @@ export function FactorySimulationEditor({
     try {
       if (settings.verifyDesignOnSave) {
         setLoadingMessage("Verifying design…");
-        const response = await fetch(verifyEndpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ schematic: createSchematic(modelRef.current) }),
-        });
+        let response: Response;
+        try {
+          response = await fetch(verifyEndpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ schematic: createSchematic(modelRef.current) }),
+          });
+        } catch {
+          throw new Error(
+            withApiHint(
+              verifyEndpoint,
+              "Design verification failed: cannot reach the Go API",
+            ),
+          );
+        }
         const result: unknown = await response.json().catch(() => undefined);
         if (!response.ok) {
           const errors =
@@ -343,11 +415,14 @@ export function FactorySimulationEditor({
             typeof result.error === "string"
               ? result.error
               : undefined;
-          throw new Error(
+          const detail =
             errors.join(" ") ||
-              apiError ||
-              `Design verification failed with status ${response.status}.`,
-          );
+            apiError ||
+            `Design verification failed with status ${response.status}.`;
+          if (response.status === 403 || response.status === 503) {
+            throw new Error(withApiHint(verifyEndpoint, detail));
+          }
+          throw new Error(detail);
         }
       }
       window.localStorage.setItem(
@@ -374,6 +449,64 @@ export function FactorySimulationEditor({
     } finally {
       saveRequestInFlight.current = false;
       setLoadingMessage(null);
+    }
+  }
+
+  function handleExportSchematic() {
+    const schematic = createSchematic(modelRef.current);
+    const blob = new Blob([JSON.stringify(schematic, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "factory-schematic.json";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+    setSaveMessage("Exported factory-schematic.json.");
+  }
+
+  async function handleImportFile(file: File) {
+    try {
+      const text = await file.text();
+      const value: unknown = JSON.parse(text);
+      const stored = parseEditorStorage(
+        typeof value === "string" ? value : JSON.stringify(value),
+      );
+      if (stored) {
+        modelRef.current = stored.model;
+        templatesRef.current = stored.templates;
+        partTemplatesRef.current = stored.parts;
+        setModel(stored.model);
+        setTemplates(stored.templates);
+        setPartTemplates(stored.parts);
+      } else {
+        const imported = parseSchematicModel(value);
+        if (!imported) {
+          throw new Error("not a valid factory schematic or editor export");
+        }
+        commitModel(imported);
+      }
+      undoStack.current = [];
+      setPlayback(null);
+      setRunFeedback(null);
+      setSelectedBlockId(null);
+      setHoveredBlockId(null);
+      setSelectedWireId(null);
+      setPendingSourceId(null);
+      setMovingBlockId(null);
+      setPlacementTemplateId(null);
+      setSaveMessage("Imported schematic from file.");
+    } catch {
+      setSaveMessage(
+        "Import failed: file is not a valid factory-schematic.json.",
+      );
+    } finally {
+      if (importInputRef.current) {
+        importInputRef.current.value = "";
+      }
     }
   }
 
@@ -885,11 +1018,69 @@ export function FactorySimulationEditor({
     setRunFeedback({ status: "submitting", message: "Submitting schematic…" });
 
     try {
-      const response = await fetch(runEndpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ schematic: createSchematic(modelRef.current) }),
-      });
+      const schematic = createSchematic(modelRef.current);
+      let verifyResponse: Response;
+      try {
+        verifyResponse = await fetch(verifyEndpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ schematic }),
+        });
+      } catch {
+        throw new Error(
+          withApiHint(
+            verifyEndpoint,
+            "Design verification failed: cannot reach the Go API",
+          ),
+        );
+      }
+      if (!verifyResponse.ok) {
+        const verifyResult: unknown = await verifyResponse
+          .json()
+          .catch(() => undefined);
+        const verifyErrors =
+          typeof verifyResult === "object" &&
+          verifyResult !== null &&
+          "errors" in verifyResult &&
+          Array.isArray(verifyResult.errors)
+            ? verifyResult.errors.filter(
+                (message): message is string => typeof message === "string",
+              )
+            : [];
+        const verifyApiError =
+          typeof verifyResult === "object" &&
+          verifyResult !== null &&
+          "error" in verifyResult &&
+          typeof verifyResult.error === "string"
+            ? verifyResult.error
+            : undefined;
+        const detail =
+          verifyErrors.join(" ") ||
+          verifyApiError ||
+          `Design verification failed with status ${verifyResponse.status}.`;
+        setState(SimulationState.Edit);
+        setRunFeedback({
+          status: "error",
+          message:
+            verifyResponse.status === 403 || verifyResponse.status === 503
+              ? withApiHint(verifyEndpoint, detail)
+              : detail,
+        });
+        return;
+      }
+
+      let response: Response;
+      try {
+        response = await fetch(runEndpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ schematic }),
+        });
+      } catch {
+        throw new Error(
+          withApiHint(runEndpoint, "Run request failed: cannot reach the Go API"),
+        );
+      }
 
       const result: unknown = await response.json().catch(() => undefined);
       if (!response.ok) {
@@ -900,6 +1091,9 @@ export function FactorySimulationEditor({
           typeof result.error === "string"
             ? result.error
             : `Run request failed with status ${response.status}.`;
+        if (response.status === 403 || response.status === 503) {
+          throw new Error(withApiHint(runEndpoint, message));
+        }
         throw new Error(message);
       }
 
@@ -1428,6 +1622,31 @@ export function FactorySimulationEditor({
                 <Save aria-hidden="true" size={14} />
                 <span>Save</span>
               </button>
+              <button
+                type="button"
+                title="Export schematic as factory-schematic.json"
+                onClick={handleExportSchematic}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-2.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+              >
+                <Download aria-hidden="true" size={14} />
+                <span>Export JSON</span>
+              </button>
+              <label className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-2.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50">
+                <Upload aria-hidden="true" size={14} />
+                <span>Import JSON</span>
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="sr-only"
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0];
+                    if (file) {
+                      void handleImportFile(file);
+                    }
+                  }}
+                />
+              </label>
               {confirmClear ? (
                 <>
                   <button

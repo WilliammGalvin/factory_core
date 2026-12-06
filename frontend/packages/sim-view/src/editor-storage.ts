@@ -131,6 +131,111 @@ export function serializeEditorStorage(storage: EditorStorage): string {
   return JSON.stringify(storage);
 }
 
+export function parseSchematicModel(value: unknown): SimulationModel | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const rawBlocks = value.blocks;
+  const rawConnections = value.connections;
+  if (!Array.isArray(rawBlocks) || !Array.isArray(rawConnections)) {
+    return undefined;
+  }
+
+  const blocks: SimulationBlock[] = [];
+  const occupied = new Set<string>();
+  for (const rawBlock of rawBlocks) {
+    if (
+      !isRecord(rawBlock) ||
+      typeof rawBlock.id !== "string" ||
+      rawBlock.id.length === 0 ||
+      typeof rawBlock.name !== "string"
+    ) {
+      return undefined;
+    }
+    const position = rawBlock.position;
+    if (
+      !isRecord(position) ||
+      typeof position.column !== "number" ||
+      typeof position.row !== "number"
+    ) {
+      return undefined;
+    }
+    const config = rawBlock.config;
+    const candidate = {
+      name: rawBlock.name,
+      enabled: isRecord(config) ? config.enabled : undefined,
+      capacityPerMinute: isRecord(config) ? config.capacityPerMinute : undefined,
+      parts: isRecord(config) ? config.parts : undefined,
+    };
+    if (!isValidConfig(candidate)) {
+      return undefined;
+    }
+    if (
+      !Number.isInteger(position.column) ||
+      !Number.isInteger(position.row) ||
+      position.column < 0 ||
+      position.column >= GRID_CELLS_PER_AXIS ||
+      position.row < 0 ||
+      position.row >= GRID_CELLS_PER_AXIS
+    ) {
+      return undefined;
+    }
+    const key = `${position.column},${position.row}`;
+    if (blocks.some((block) => block.id === rawBlock.id) || occupied.has(key)) {
+      return undefined;
+    }
+    occupied.add(key);
+    blocks.push({
+      id: rawBlock.id,
+      column: position.column,
+      row: position.row,
+      config: {
+        name: candidate.name,
+        capacityPerMinute: candidate.capacityPerMinute,
+        enabled: candidate.enabled,
+        parts: [...candidate.parts],
+      },
+    });
+  }
+
+  const blockIds = new Set(blocks.map((block) => block.id));
+  const wires: SimulationModel["wires"] = [];
+  for (const rawWire of rawConnections) {
+    if (!isRecord(rawWire)) {
+      return undefined;
+    }
+    const candidate = {
+      id: rawWire.id,
+      from: rawWire.from,
+      to: rawWire.to,
+      delayTicks:
+        typeof rawWire.delayTicks === "number" ? rawWire.delayTicks : 1,
+    };
+    if (!isValidWire(candidate, blockIds)) {
+      return undefined;
+    }
+    wires.push({
+      id: candidate.id,
+      from: candidate.from,
+      to: candidate.to,
+      delayTicks: candidate.delayTicks,
+    });
+  }
+
+  const wireIds = new Set<string>();
+  const wirePairs = new Set<string>();
+  for (const wire of wires) {
+    const pair = [wire.from, wire.to].sort().join("\n");
+    if (wireIds.has(wire.id) || wirePairs.has(pair)) {
+      return undefined;
+    }
+    wireIds.add(wire.id);
+    wirePairs.add(pair);
+  }
+
+  return { blocks, wires };
+}
+
 function isValidBlock(value: unknown): value is SimulationBlock {
   return (
     isRecord(value) &&
