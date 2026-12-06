@@ -23,12 +23,8 @@ test("demo path: load sample, save, run, and replay events", async ({
     .getByRole("group", { name: "Simulation mode" })
     .getByRole("button", { name: "Run" })
     .click();
-  await expect(
-    page.getByRole("status").filter({ hasText: "Run response received." }),
-  ).toContainText("Run response received.", { timeout: 60_000 });
-
   const playback = page.getByRole("region", { name: "Simulation playback" });
-  await expect(playback).toBeVisible();
+  await expect(playback).toBeVisible({ timeout: 60_000 });
   const events = playback.getByLabel("Replayed simulation events");
   await expect(events).toContainText("Order released");
 
@@ -41,7 +37,6 @@ test("demo path: load sample, save, run, and replay events", async ({
     .getByRole("button", { name: "Edit" })
     .click();
   await expect(page.getByLabel(/Workpiece/)).toBeHidden();
-  await expect(page.getByText("Run the simulation to enable playback")).toBeVisible();
 
   // Dragging a picked-up block onto the trash deletes it (undoable).
   await expect(page.getByText("3 placed")).toBeVisible();

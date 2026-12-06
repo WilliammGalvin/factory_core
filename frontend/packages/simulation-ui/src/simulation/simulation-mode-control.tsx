@@ -27,7 +27,6 @@ const MODES = [
 export interface SimulationModeControlProps {
   state: SimulationState;
   toolbar?: ReactNode;
-  runFeedback: RunFeedback | null;
   onStateChange(state: SimulationState): void;
 }
 
@@ -39,12 +38,11 @@ export interface RunFeedback {
 export function SimulationModeControl({
   state,
   toolbar,
-  runFeedback,
   onStateChange,
 }: SimulationModeControlProps) {
   return (
-    <div className="absolute left-1/2 top-3 z-30 flex w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 flex-col items-center gap-2">
-      <div className="flex min-h-12 w-full items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-white/95 px-2 py-1 shadow-md">
+    <div className="pointer-events-none absolute left-1/2 top-3 z-30 flex w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 flex-col items-center gap-2">
+      <div className="pointer-events-auto flex min-h-12 w-full items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-white/95 px-2 py-1 shadow-md">
         <div
           aria-label="Simulation mode"
           role="group"
@@ -82,22 +80,6 @@ export function SimulationModeControl({
           {toolbar}
         </div>
       </div>
-      {(state === SimulationState.Running || runFeedback?.status === "error") &&
-        runFeedback && (
-        <div
-          role={runFeedback.status === "error" ? "alert" : "status"}
-          aria-live={runFeedback.status === "error" ? "assertive" : "polite"}
-          className={`max-w-[min(36rem,calc(100vw-2rem))] rounded-lg border px-3 py-2 text-xs shadow-md ${
-            runFeedback.status === "error"
-              ? "border-red-200 bg-red-50 text-red-800"
-              : runFeedback.status === "completed"
-                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                : "border-neutral-200 bg-white text-neutral-600"
-          }`}
-        >
-          <p>{runFeedback.message}</p>
-        </div>
-      )}
     </div>
   );
 }

@@ -1134,7 +1134,7 @@ export function FactorySimulationEditor({
     >
       <div
         onMouseLeave={clearInspectorHover}
-        className="absolute left-1/2 top-14 bottom-36 flex w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 min-h-0 items-center justify-center gap-4"
+        className="absolute left-1/2 top-14 bottom-36 flex w-[min(1456px,calc(100%-2rem))] -translate-x-1/2 min-h-0 items-center justify-center gap-4"
       >
         <SimulationGrid
           model={model}
@@ -1208,7 +1208,8 @@ export function FactorySimulationEditor({
             onSaveTemplate={handleSaveTemplate}
           />
         )}
-        <div className="h-[360px] shrink-0">
+      </div>
+      <div className="h-full max-h-[600px] min-h-0 w-80 shrink-0">
         {state === SimulationState.Running && playback ? (
           <SimulationPlaybackPanel
             playback={playback}
@@ -1237,6 +1238,29 @@ export function FactorySimulationEditor({
               )
             }
           />
+        ) : runFeedback ? (
+          <div
+            role={runFeedback.status === "error" ? "alert" : "status"}
+            aria-live={runFeedback.status === "error" ? "assertive" : "polite"}
+            className={`flex h-full w-full flex-col gap-2 overflow-y-auto rounded-xl border p-3 text-xs shadow-lg ${
+              runFeedback.status === "error"
+                ? "border-red-200 bg-red-50 text-red-800"
+                : runFeedback.status === "completed"
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                  : "border-neutral-200 bg-white text-neutral-600"
+            }`}
+          >
+            <p className="font-semibold">
+              {runFeedback.status === "error"
+                ? "Run failed"
+                : runFeedback.status === "completed"
+                  ? "Run complete"
+                  : "Running simulation"}
+            </p>
+            <p className="whitespace-pre-wrap break-words">
+              {runFeedback.message}
+            </p>
+          </div>
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-neutral-300 bg-white p-4 text-center shadow-lg">
             <p className="text-xs font-semibold text-neutral-700">
@@ -1248,7 +1272,6 @@ export function FactorySimulationEditor({
             </p>
           </div>
         )}
-        </div>
       </div>
       </div>
       <section
@@ -1764,7 +1787,6 @@ export function FactorySimulationEditor({
             </button>
           </>
         }
-        runFeedback={runFeedback}
         onStateChange={handleModeChange}
       />
       {loadingMessage && (
