@@ -958,7 +958,11 @@ export function SimulationGrid({
       <div
         onClick={(event) => event.stopPropagation()}
         onPointerDown={(event) => event.stopPropagation()}
-        className="absolute right-3 top-3 z-10 flex items-center gap-1 rounded-lg border border-neutral-200 bg-white/95 p-1 shadow-sm"
+        className={`absolute right-3 top-3 flex items-center gap-1 rounded-lg border border-neutral-200 bg-white/95 p-1 shadow-sm ${
+          // The floating inspector overlays the grid's right edge in
+          // fullscreen; keep the controls clickable above it.
+          expandToFill ? "z-30" : "z-10"
+        }`}
       >
         <Tooltip>
           <TooltipTrigger asChild>
@@ -1005,7 +1009,11 @@ export function SimulationGrid({
       <div
         onClick={(event) => event.stopPropagation()}
         onPointerDown={(event) => event.stopPropagation()}
-        className="absolute bottom-3 right-3 z-10 rounded-lg border border-neutral-200 bg-white/95 p-1 shadow-sm"
+        className={`absolute rounded-lg border border-neutral-200 bg-white/95 p-1 shadow-sm ${
+          // In fullscreen the floating inspector covers the grid's right
+          // edge, so park the toggle in the free top-left corner instead.
+          expandToFill ? "left-3 top-3 z-30" : "bottom-3 right-3 z-10"
+        }`}
       >
         <Tooltip>
           <TooltipTrigger asChild>
@@ -1024,7 +1032,7 @@ export function SimulationGrid({
               )}
             </button>
           </TooltipTrigger>
-          <TooltipContent side="left">
+          <TooltipContent side={expandToFill ? "bottom" : "left"}>
             {expandToFill ? "Exit full screen" : "Full screen grid"}
           </TooltipContent>
         </Tooltip>
