@@ -615,7 +615,7 @@ export function SimulationGrid({
       onPointerMove={handlePointerMove}
       onPointerUp={finishPan}
       onPointerCancel={finishPan}
-      className={`relative h-full max-h-[600px] w-auto max-w-[calc(100%-640px)] shrink-0 aspect-[4/3] touch-none overflow-hidden rounded-lg border border-neutral-300 bg-white ${
+      className={`relative h-full max-h-[600px] w-auto max-w-[calc(100%-304px)] shrink-0 aspect-[4/3] touch-none overflow-hidden rounded-lg border border-neutral-300 bg-white ${
         panPointer.current
           ? "cursor-grabbing"
           : movingBlockId

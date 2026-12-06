@@ -1132,9 +1132,15 @@ export function FactorySimulationEditor({
       ariaBusy={loadingMessage !== null}
       darkMode={settings.darkMode}
     >
+      {/* The Run panel widens the row; ml-[176px] offsets half the added
+          width so the grid and inspector stay pixel-stable across modes. */}
       <div
         onMouseLeave={clearInspectorHover}
-        className="absolute left-1/2 top-14 bottom-36 flex w-[min(1456px,calc(100%-2rem))] -translate-x-1/2 min-h-0 items-center justify-center gap-4"
+        className={`absolute top-14 bottom-36 flex min-h-0 -translate-x-1/2 items-center justify-center gap-4 ${
+          state === SimulationState.Running
+            ? "left-1/2 w-[min(1456px,calc(100%-2rem))] ml-[176px]"
+            : "left-1/2 w-[min(1104px,calc(100%-2rem))]"
+        }`}
       >
         <SimulationGrid
           model={model}
@@ -1209,8 +1215,9 @@ export function FactorySimulationEditor({
           />
         )}
       </div>
+      {state === SimulationState.Running && (
       <div className="h-full max-h-[600px] min-h-0 w-80 shrink-0">
-        {state === SimulationState.Running && playback ? (
+        {playback ? (
           <SimulationPlaybackPanel
             playback={playback}
             onPlaybackToggle={() =>
@@ -1273,6 +1280,7 @@ export function FactorySimulationEditor({
           </div>
         )}
       </div>
+      )}
       </div>
       <section
         aria-label="Configuration blocks"
