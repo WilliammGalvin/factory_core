@@ -224,6 +224,9 @@ importers:
 
   packages/sim-view:
     devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
       tsup:
         specifier: ^9.0.0
         version: 9.0.0(jiti@2.7.0)(postcss@8.5.34)(typescript@5.9.3)
