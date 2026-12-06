@@ -199,6 +199,7 @@ export function BlockInspector({
               )}
             </section>
 
+            {editable && (
             <section
               aria-labelledby="block-configuration-heading"
               className="border-t border-neutral-100 p-4"
@@ -210,11 +211,6 @@ export function BlockInspector({
                 <Settings2 aria-hidden="true" size={14} />
                 Configuration
               </h3>
-              {!editable && (
-                <p className="mb-3 text-xs text-neutral-500">
-                  Switch to Edit mode to change configuration.
-                </p>
-              )}
               <label className="mb-3 block text-xs font-medium text-neutral-700">
                 Machine type
                 <select
@@ -279,8 +275,9 @@ export function BlockInspector({
                 />
               </label>
             </section>
+            )}
           </div>
-          {
+          {editable && (
             <footer className="mt-auto flex min-h-14 shrink-0 items-center justify-end gap-2 border-t border-neutral-100 px-4 py-2">
               {!(editable && confirmDelete) && (
                 <>
@@ -384,7 +381,7 @@ export function BlockInspector({
                 </>
               ) : null}
             </footer>
-          }
+          )}
         </>
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">

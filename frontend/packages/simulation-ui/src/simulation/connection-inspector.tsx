@@ -109,11 +109,7 @@ export function ConnectionInspector({
               </p>
             </div>
           </div>
-          {!editable && (
-            <p className="mt-3 text-xs text-neutral-500">
-              Switch to Edit mode to change connection direction.
-            </p>
-          )}
+          {editable ? (
           <label className="mt-4 block text-xs font-medium text-neutral-700">
             Transport delay (ticks)
             <input
@@ -134,6 +130,12 @@ export function ConnectionInspector({
               Items take this many simulation ticks to reach the next block.
             </span>
           </label>
+          ) : (
+            <p className="mt-4 text-xs text-neutral-500">
+              Transport delay: {delayTicks}{" "}
+              {delayTicks === 1 ? "tick" : "ticks"}.
+            </p>
+          )}
         </section>
       </div>
 

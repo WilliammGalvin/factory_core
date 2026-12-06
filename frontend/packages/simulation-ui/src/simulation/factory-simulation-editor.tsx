@@ -542,6 +542,9 @@ export function FactorySimulationEditor({
       if (isTextEntry(event.target)) {
         return;
       }
+      if (state !== SimulationState.Edit) {
+        return;
+      }
 
       const modifierPressed = event.ctrlKey || event.metaKey;
       if (
@@ -648,7 +651,7 @@ export function FactorySimulationEditor({
 
     window.addEventListener("keydown", handleEditorShortcuts);
     return () => window.removeEventListener("keydown", handleEditorShortcuts);
-  }, [inspectedBlock, settings]);
+  }, [inspectedBlock, settings, state]);
 
   function handlePlace(position: GridPosition) {
     const template = templates.find(
@@ -1282,6 +1285,7 @@ export function FactorySimulationEditor({
       </div>
       )}
       </div>
+      {state === SimulationState.Edit && (
       <section
         aria-label="Configuration blocks"
         className="absolute bottom-4 left-1/2 flex h-28 w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 flex-col overflow-hidden rounded-xl border border-neutral-300 bg-white/95 shadow-sm"
@@ -1446,6 +1450,7 @@ export function FactorySimulationEditor({
           )}
         </div>
       </section>
+      )}
       <NewPartDialog
         open={newPartDialogOpen}
         onClose={() => setNewPartDialogOpen(false)}
@@ -1687,6 +1692,8 @@ export function FactorySimulationEditor({
         state={state}
         toolbar={
           <>
+            {state === SimulationState.Edit && (
+              <>
             <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
@@ -1764,7 +1771,9 @@ export function FactorySimulationEditor({
                 </button>
               )}
             </div>
-            <span className="mx-1 h-6 w-px shrink-0 bg-neutral-200" />
+                <span className="mx-1 h-6 w-px shrink-0 bg-neutral-200" />
+              </>
+            )}
             <button
               type="button"
               aria-label={
