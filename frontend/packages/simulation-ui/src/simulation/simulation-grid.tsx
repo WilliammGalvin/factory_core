@@ -18,7 +18,7 @@ import {
   type SimulationEvent,
   type SimulationModel,
 } from "@orbit/sim-view";
-import { Info, Trash2, X } from "lucide-react";
+import { Info, Maximize, Minimize, Trash2, X } from "lucide-react";
 import {
   Tooltip,
   TooltipContent,
@@ -45,6 +45,7 @@ export interface SimulationGridProps {
   activeBlockId: string | null;
   activeWireId: string | null;
   expandToFill?: boolean;
+  onToggleFullscreen(): void;
   onPlace(position: GridPosition): void;
   onMoveBlock(blockId: string, position: GridPosition): void;
   onWireBlock(blockId: string): void;
@@ -129,6 +130,7 @@ export function SimulationGrid({
   onMoveBlock,
   onWireBlock,
   onDeleteBlock,
+  onToggleFullscreen,
   expandToFill = false,
   onSelectBlock,
   onSelectWire,
@@ -613,6 +615,12 @@ export function SimulationGrid({
           event.stopPropagation();
         }
       }}
+      onPointerDownCapture={() => {
+        // A new press obsoletes any stale click suppression: without this,
+        // a gesture whose click never fires (e.g. dropping a block on the
+        // trash unmounts its button mid-gesture) would swallow the next click.
+        suppressClick.current = false;
+      }}
       onContextMenu={handleContextMenu}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
@@ -992,6 +1000,33 @@ export function SimulationGrid({
             </button>
           </TooltipTrigger>
           <TooltipContent side="bottom">Zoom in</TooltipContent>
+        </Tooltip>
+      </div>
+      <div
+        onClick={(event) => event.stopPropagation()}
+        onPointerDown={(event) => event.stopPropagation()}
+        className="absolute bottom-3 right-3 z-10 rounded-lg border border-neutral-200 bg-white/95 p-1 shadow-sm"
+      >
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              aria-label={
+                expandToFill ? "Exit full screen grid" : "Enter full screen grid"
+              }
+              onClick={onToggleFullscreen}
+              className="flex h-7 w-7 items-center justify-center rounded text-neutral-700 hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+            >
+              {expandToFill ? (
+                <Minimize aria-hidden="true" size={16} />
+              ) : (
+                <Maximize aria-hidden="true" size={16} />
+              )}
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="left">
+            {expandToFill ? "Exit full screen" : "Full screen grid"}
+          </TooltipContent>
         </Tooltip>
       </div>
       {dragPreview && (

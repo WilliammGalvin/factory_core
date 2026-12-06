@@ -52,8 +52,6 @@ import type { RunFeedback } from "./simulation-mode-control";
 import {
   FlaskConical,
   Download,
-  Maximize,
-  Minimize,
   Moon,
   Plus,
   Save,
@@ -1164,6 +1162,7 @@ export function FactorySimulationEditor({
           activeBlockId={inspectedBlock?.id ?? null}
           activeWireId={selectedWireId}
           expandToFill={fullscreen}
+          onToggleFullscreen={() => setFullscreen((value) => !value)}
           onPlace={handlePlace}
           onMoveBlock={handleMoveBlock}
           onWireBlock={handleWireBlock}
@@ -1774,19 +1773,6 @@ export function FactorySimulationEditor({
                 <span className="mx-1 h-6 w-px shrink-0 bg-neutral-200" />
               </>
             )}
-            <button
-              type="button"
-              aria-label={fullscreen ? "Exit full screen grid" : "Enter full screen grid"}
-              title={fullscreen ? "Exit full screen grid" : "Enter full screen grid"}
-              onClick={() => setFullscreen((value) => !value)}
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50"
-            >
-              {fullscreen ? (
-                <Minimize aria-hidden="true" size={15} />
-              ) : (
-                <Maximize aria-hidden="true" size={15} />
-              )}
-            </button>
             <button
               type="button"
               aria-label={
