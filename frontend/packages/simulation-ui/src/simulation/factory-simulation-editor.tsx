@@ -44,7 +44,7 @@ import {
 } from "./block-inspector";
 import { ConnectionInspector } from "./connection-inspector";
 import { SimulationFrame } from "./simulation-frame";
-import { SimulationPlaybackPanel } from "./simulation-playback-panel";
+import { SimulationRunBar } from "./simulation-run-bar";
 import { SimulationGrid } from "./simulation-grid";
 import { SimulationModeControl } from "./simulation-mode-control";
 import { NewPartDialog, PartEditor } from "./part-editor";
@@ -1135,15 +1135,9 @@ export function FactorySimulationEditor({
       ariaBusy={loadingMessage !== null}
       darkMode={settings.darkMode}
     >
-      {/* The Run panel widens the row; ml-[176px] offsets half the added
-          width so the grid and inspector stay pixel-stable across modes. */}
       <div
         onMouseLeave={clearInspectorHover}
-        className={`absolute top-14 bottom-36 flex min-h-0 -translate-x-1/2 items-center justify-center gap-4 ${
-          state === SimulationState.Running
-            ? "left-1/2 w-[min(1456px,calc(100%-2rem))] ml-[176px]"
-            : "left-1/2 w-[min(1104px,calc(100%-2rem))]"
-        }`}
+        className="absolute left-1/2 top-14 bottom-36 flex w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 min-h-0 items-center justify-center gap-4"
       >
         <SimulationGrid
           model={model}
@@ -1167,7 +1161,6 @@ export function FactorySimulationEditor({
           onHoverBlock={setHoveredBlockId}
           onCancelWire={() => setPendingSourceId(null)}
         />
-      <div className="flex h-full max-h-[600px] min-h-0 w-72 shrink-0 flex-col gap-3 overflow-hidden">
         {inspectedWire && wireFromBlock && wireToBlock ? (
           <ConnectionInspector
             fromBlock={wireFromBlock}
@@ -1218,10 +1211,9 @@ export function FactorySimulationEditor({
           />
         )}
       </div>
-      {state === SimulationState.Running && (
-      <div className="h-full max-h-[600px] min-h-0 w-80 shrink-0">
-        {playback ? (
-          <SimulationPlaybackPanel
+      {state === SimulationState.Running ? (
+        playback ? (
+          <SimulationRunBar
             playback={playback}
             onPlaybackToggle={() =>
               setPlayback((current) =>
@@ -1252,40 +1244,28 @@ export function FactorySimulationEditor({
           <div
             role={runFeedback.status === "error" ? "alert" : "status"}
             aria-live={runFeedback.status === "error" ? "assertive" : "polite"}
-            className={`flex h-full w-full flex-col gap-2 overflow-y-auto rounded-xl border p-3 text-xs shadow-lg ${
+            className={`absolute bottom-4 left-1/2 flex h-28 w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 items-center gap-3 overflow-y-auto rounded-xl border px-4 py-3 text-xs shadow-sm ${
               runFeedback.status === "error"
                 ? "border-red-200 bg-red-50 text-red-800"
-                : runFeedback.status === "completed"
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                  : "border-neutral-200 bg-white text-neutral-600"
+                : "border-neutral-200 bg-white/95 text-neutral-600"
             }`}
           >
             <p className="font-semibold">
-              {runFeedback.status === "error"
-                ? "Run failed"
-                : runFeedback.status === "completed"
-                  ? "Run complete"
-                  : "Running simulation"}
+              {runFeedback.status === "error" ? "Run failed" : "Running simulation"}
             </p>
             <p className="whitespace-pre-wrap break-words">
               {runFeedback.message}
             </p>
           </div>
         ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-neutral-300 bg-white p-4 text-center shadow-lg">
-            <p className="text-xs font-semibold text-neutral-700">
-              Run controls
-            </p>
+          <div className="absolute bottom-4 left-1/2 flex h-28 w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 items-center justify-center gap-2 rounded-xl border border-dashed border-neutral-300 bg-white px-4 text-center shadow-sm">
             <p className="text-xs text-neutral-500">
               Run the simulation to enable playback, seeking, and the
               event timeline.
             </p>
           </div>
-        )}
-      </div>
-      )}
-      </div>
-      {state === SimulationState.Edit && (
+        )
+      ) : state === SimulationState.Edit ? (
       <section
         aria-label="Configuration blocks"
         className="absolute bottom-4 left-1/2 flex h-28 w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 flex-col overflow-hidden rounded-xl border border-neutral-300 bg-white/95 shadow-sm"
@@ -1450,7 +1430,7 @@ export function FactorySimulationEditor({
           )}
         </div>
       </section>
-      )}
+      ) : null}
       <NewPartDialog
         open={newPartDialogOpen}
         onClose={() => setNewPartDialogOpen(false)}

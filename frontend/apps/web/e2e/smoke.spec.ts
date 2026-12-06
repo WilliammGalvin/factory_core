@@ -29,7 +29,9 @@ test("demo path: load sample, save, run, and replay events", async ({
   await expect(events).toContainText("Order released");
 
   await playback.getByRole("button", { name: "Play replay" }).click();
-  await expect(playback.getByText(/events$/)).toContainText(/\d+\/\d+ events/);
+  await expect(playback.getByText(/\d+\/\d+ events/)).toContainText(
+    /\d+\/\d+ events/,
+  );
 
   // Leaving Run mode clears playback visuals from the grid.
   await page

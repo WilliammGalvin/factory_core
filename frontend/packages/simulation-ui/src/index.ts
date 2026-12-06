@@ -27,9 +27,9 @@ export {
   type RunFeedback,
 } from "./simulation/simulation-mode-control";
 export {
-  SimulationPlaybackPanel,
-  type SimulationPlaybackPanelProps,
-} from "./simulation/simulation-playback-panel";
+  SimulationRunBar,
+  type SimulationRunBarProps,
+} from "./simulation/simulation-run-bar";
 export { PartEditor, type PartEditorProps } from "./simulation/part-editor";
 export type {
   TooltipContentProps,
