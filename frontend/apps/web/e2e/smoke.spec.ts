@@ -76,6 +76,11 @@ test("demo path: load sample, save, run, and replay events", async ({
   await expect(
     page.locator('[data-simulation-grid][data-fullscreen="true"]'),
   ).toBeVisible();
+  const fsInspector = page.getByRole("complementary", { name: "Inspector" });
+  await expect(fsInspector).toBeVisible();
+  expect(
+    await fsInspector.boundingBox().then((box) => box?.width),
+  ).toBeGreaterThan(300);
   await expect(
     page.getByRole("button", { name: "Load sample" }),
   ).toBeVisible();
