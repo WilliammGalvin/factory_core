@@ -100,7 +100,7 @@ export function BlockInspector({
   return (
     <aside
       aria-label="Inspector"
-      className="flex max-h-[600px] min-h-0 w-72 flex-1 flex-col overflow-y-auto rounded-xl border border-neutral-200 bg-white shadow-lg"
+      className="flex h-full max-h-[600px] w-72 shrink-0 flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-lg"
     >
       <header className="flex shrink-0 items-start justify-between border-b border-neutral-100 px-4 py-3">
         <div className="flex min-w-0 items-center gap-3">
@@ -113,7 +113,9 @@ export function BlockInspector({
             </h2>
             <p className="text-xs text-neutral-500">
               {blockNumber === null
-                ? "No block selected"
+                ? totalBlocks === 0
+                  ? "Empty grid — place a block to begin"
+                  : `${totalBlocks} ${totalBlocks === 1 ? "block" : "blocks"} on the grid — select one to inspect`
                 : `Block ${blockNumber}`}
             </p>
           </div>
