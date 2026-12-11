@@ -31,28 +31,40 @@ export interface PartEditorProps {
   partTemplates: PartTemplate[];
   createdPart: PartTemplate | null;
   editable: boolean;
+  inspectedBlockId?: string | null;
   onSave(blockId: string, parts: FactoryPart[]): void;
   onCreatePart(blockId: string): void;
 }
 
-interface PartFieldsProps {
+export interface PartFieldsProps {
   part: FactoryPart;
   onChange(part: FactoryPart): void;
+  disabled?: boolean;
 }
 
-function PartFields({ part, onChange }: PartFieldsProps) {
+/**
+ * Shared part form. Used by the new-part dialog and by the block
+ * inspector's assigned-parts editor, so in-place edits and template
+ * creation validate through the same fields.
+ */
+export function PartFields({
+  part,
+  onChange,
+  disabled = false,
+}: PartFieldsProps) {
   const textField = (
     label: string,
     value: string,
     update: (value: string) => FactoryPart,
   ) => (
-    <label className="block text-xs font-medium text-neutral-700">
+    <label className="block text-xs font-medium text-[var(--sim-text-secondary)]">
       {label}
       <input
         type="text"
         value={value}
+        disabled={disabled}
         onChange={(event) => onChange(update(event.currentTarget.value))}
-        className="mt-1 block h-9 w-full rounded-md border border-neutral-200 px-2.5 text-sm font-normal text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+        className="mt-1 block h-9 w-full rounded-md border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-2.5 text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
       />
     </label>
   );
@@ -63,7 +75,7 @@ function PartFields({ part, onChange }: PartFieldsProps) {
     min = 1,
     max?: number,
   ) => (
-    <label className="block text-xs font-medium text-neutral-700">
+    <label className="block text-xs font-medium text-[var(--sim-text-secondary)]">
       {label}
       <input
         type="number"
@@ -71,10 +83,11 @@ function PartFields({ part, onChange }: PartFieldsProps) {
         max={max}
         step="1"
         value={value}
+        disabled={disabled}
         onChange={(event) =>
           onChange(update(Number(event.currentTarget.value)))
         }
-        className="mt-1 block h-9 w-full rounded-md border border-neutral-200 px-2.5 text-sm font-normal text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+        className="mt-1 block h-9 w-full rounded-md border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-2.5 text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
       />
     </label>
   );
@@ -124,11 +137,14 @@ export function PartEditor({
   partTemplates,
   createdPart,
   editable,
+  inspectedBlockId,
   onSave,
   onCreatePart,
 }: PartEditorProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const [selectedBlockId, setSelectedBlockId] = useState(blocks[0]?.id ?? "");
+  const [selectedBlockId, setSelectedBlockId] = useState(
+    inspectedBlockId ?? blocks[0]?.id ?? "",
+  );
   const [parts, setParts] = useState<FactoryPart[]>([]);
   const [selectedTemplateIds, setSelectedTemplateIds] = useState<
     Partial<Record<FactoryPartType, string>>
@@ -136,11 +152,32 @@ export function PartEditor({
   const [error, setError] = useState<string | null>(null);
   const selectedBlock = blocks.find((block) => block.id === selectedBlockId);
 
+  // Follow the currently inspected block; fall back to the first block only
+  // when the inspected block is gone (or nothing is inspected). Only react
+  // to inspected-id *changes* so choosing another block inside the dialog
+  // is not immediately overridden.
+  const lastInspectedBlockId = useRef<string | null | undefined>(undefined);
   useEffect(() => {
-    if (!blocks.some((block) => block.id === selectedBlockId)) {
-      setSelectedBlockId(blocks[0]?.id ?? "");
+    const nextInspectedId = inspectedBlockId ?? null;
+    if (nextInspectedId !== lastInspectedBlockId.current) {
+      lastInspectedBlockId.current = nextInspectedId;
+      if (
+        nextInspectedId &&
+        blocks.some((block) => block.id === nextInspectedId)
+      ) {
+        setSelectedBlockId(nextInspectedId);
+        return;
+      }
     }
-  }, [blocks, selectedBlockId]);
+    if (!blocks.some((block) => block.id === selectedBlockId)) {
+      setSelectedBlockId(
+        nextInspectedId &&
+          blocks.some((block) => block.id === nextInspectedId)
+          ? nextInspectedId
+          : (blocks[0]?.id ?? ""),
+      );
+    }
+  }, [blocks, inspectedBlockId, selectedBlockId]);
 
   useEffect(() => {
     setParts(selectedBlock?.config.parts ?? []);

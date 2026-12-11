@@ -3,11 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import {
   BLOCK_TYPE_COLORS,
-  connectBlocks,
   createBlockConfigForType,
   createDemoSimulationModel,
   createSimulationModel,
   createSchematic,
+  deleteBlockTemplate,
+  deletePartTemplate,
   deriveDailyStateForBlock,
   getBlockType,
   getSnapshotAtDay,
@@ -15,20 +16,28 @@ import {
   deleteWire,
   getPlaybackStartTime,
   isScheduleValid,
-  moveBlock,
   PLAYBACK_SPEEDS,
   parseEditorStorage,
   parseSchematicModel,
-  placeBlock,
+  removeBlockPart,
+  renameBlock,
+  renameBlockTemplate,
+  renamePartTemplate,
   reverseWire,
   SimulationState,
   seekPlayback,
   setPlaybackPlaying,
   setPlaybackSpeed,
+  switchBlockKind,
+  tryConnectBlocks,
+  tryMoveBlock,
+  tryPlaceBlock,
   updateBlockConfig,
   updateWireDelay,
+  upsertBlockPart,
   type BlockType,
   type FactoryPart,
+  type FactoryPartType,
   type BlockTemplate,
   type SimulationBlock,
   type SimulationModel,
@@ -63,11 +72,14 @@ import {
   FlaskConical,
   Download,
   Moon,
+  Pencil,
   Plus,
+  Redo2,
   Save,
   Settings2,
   Sun,
   Trash2,
+  Undo2,
   Upload,
   X,
 } from "lucide-react";
@@ -197,7 +209,14 @@ export function FactorySimulationEditor({
     setSaveMessage,
   });
   usePlaybackTimer(playback, setPlayback);
-  const { pushUndo, clearUndo, undoLast } = useUndo();
+  const {
+    pushUndo,
+    clearUndo,
+    undoLast,
+    redoLast,
+    canUndo,
+    canRedo,
+  } = useUndo();
 
   const [createdPart, setCreatedPart] = useState<PartTemplate | null>(null);
   const [paletteTab, setPaletteTab] = useState<"blocks" | "parts">("blocks");
@@ -215,6 +234,16 @@ export function FactorySimulationEditor({
   const [newTemplateName, setNewTemplateName] = useState("");
   const [newTemplateType, setNewTemplateType] = useState<BlockType>("assembler");
   const [addTemplateError, setAddTemplateError] = useState("");
+  const [templateError, setTemplateError] = useState<string | null>(null);
+  const [renamingTemplate, setRenamingTemplate] = useState<{
+    kind: "part" | "block";
+    id: string;
+    name: string;
+  } | null>(null);
+  const [pendingTemplateDelete, setPendingTemplateDelete] = useState<{
+    kind: "part" | "block";
+    id: string;
+  } | null>(null);
   const addTemplateDialogRef = useRef<HTMLDialogElement>(null);
   const settingsDialogRef = useRef<HTMLDialogElement>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -296,7 +325,13 @@ export function FactorySimulationEditor({
     : [];
 
   function commitSchedule(schedule: SimulationSchedule) {
-    commitModel({ ...modelRef.current, schedule });
+    const current = modelRef.current;
+    const next = { ...current, schedule };
+    if (next === current) {
+      return;
+    }
+    pushUndo(current);
+    commitModel(next);
   }
 
   function updateSchedule(updates: Partial<SimulationSchedule>) {
@@ -476,10 +511,14 @@ export function FactorySimulationEditor({
           return;
         }
         const id = createBlockId(modelRef.current);
-        pushUndo({ type: "remove", blockId: id });
-        commitModel(
-          placeBlock(modelRef.current, id, position, source.config),
-        );
+        const prior = modelRef.current;
+        const placed = tryPlaceBlock(prior, id, position, source.config);
+        if (!placed.ok) {
+          setSaveMessage(placed.reason);
+          return;
+        }
+        pushUndo(prior);
+        commitModel(placed.value);
         setSelectedBlockId(id);
         setSelectedWireId(null);
         setSaveMessage(`${source.config.name} pasted onto the grid.`);
@@ -488,37 +527,74 @@ export function FactorySimulationEditor({
 
       if (
         modifierPressed &&
-        !event.shiftKey &&
-        event.key.toLowerCase() === "z"
+        event.key.toLowerCase() === "z" &&
+        !event.shiftKey
       ) {
-        const outcome = undoLast(modelRef.current);
-        if (!outcome) {
+        const nextModel = undoLast(modelRef.current);
+        if (!nextModel) {
           return;
         }
-        const { action, nextModel } = outcome;
-
         event.preventDefault();
         commitModel(nextModel);
-        if (action.type === "remove" || action.type === "restore") {
-          setSelectedBlockId(
-            action.type === "remove" ? null : action.block.id,
-          );
-          setSelectedWireId(null);
-        } else {
-          setSelectedBlockId(null);
-          setSelectedWireId(
-            action.type === "restore-wire" ? action.wire.id : null,
-          );
+        reconcileSelection(nextModel);
+        return;
+      }
+      if (
+        modifierPressed &&
+        (event.key.toLowerCase() === "y" ||
+          (event.shiftKey && event.key.toLowerCase() === "z"))
+      ) {
+        const nextModel = redoLast(modelRef.current);
+        if (!nextModel) {
+          return;
         }
-        setHoveredBlockId(null);
-        setMovingBlockId(null);
-        setPendingSourceId(null);
+        event.preventDefault();
+        commitModel(nextModel);
+        reconcileSelection(nextModel);
       }
     }
 
     window.addEventListener("keydown", handleEditorShortcuts);
     return () => window.removeEventListener("keydown", handleEditorShortcuts);
-  }, [inspectedBlock, settings, state, fullscreen]);
+  }, [inspectedBlock, settings, state, fullscreen, canUndo, canRedo]);
+
+  function reconcileSelection(next: SimulationModel) {
+    const blockIds = new Set(next.blocks.map((block) => block.id));
+    const wireIds = new Set(next.wires.map((wire) => wire.id));
+    setSelectedBlockId((current) =>
+      current && blockIds.has(current) ? current : null,
+    );
+    setHoveredBlockId((current) =>
+      current && blockIds.has(current) ? current : null,
+    );
+    setMovingBlockId((current) =>
+      current && blockIds.has(current) ? current : null,
+    );
+    setPendingSourceId((current) =>
+      current && blockIds.has(current) ? current : null,
+    );
+    setSelectedWireId((current) =>
+      current && wireIds.has(current) ? current : null,
+    );
+  }
+
+  function handleUndo() {
+    const nextModel = undoLast(modelRef.current);
+    if (!nextModel) {
+      return;
+    }
+    commitModel(nextModel);
+    reconcileSelection(nextModel);
+  }
+
+  function handleRedo() {
+    const nextModel = redoLast(modelRef.current);
+    if (!nextModel) {
+      return;
+    }
+    commitModel(nextModel);
+    reconcileSelection(nextModel);
+  }
 
   function handlePlace(position: GridPosition) {
     const template = templates.find(
@@ -536,19 +612,17 @@ export function FactorySimulationEditor({
           )
         : undefined);
     const id = createBlockId(modelRef.current);
-    const nextModel = placeBlock(
-      modelRef.current,
-      id,
-      position,
-      config,
-    );
-    if (nextModel !== modelRef.current) {
-      pushUndo({ type: "remove", blockId: id });
-      commitModel(nextModel);
-      setSelectedBlockId(id);
-      if (template || config) {
-        setSaveMessage(`${config?.name} placed. Choose another palette block or press Esc.`);
-      }
+    const prior = modelRef.current;
+    const placed = tryPlaceBlock(prior, id, position, config);
+    if (!placed.ok) {
+      setSaveMessage(placed.reason);
+      return;
+    }
+    pushUndo(prior);
+    commitModel(placed.value);
+    setSelectedBlockId(id);
+    if (template || config) {
+      setSaveMessage(`${config?.name} placed. Choose another palette block or press Esc.`);
     }
   }
 
@@ -635,11 +709,14 @@ export function FactorySimulationEditor({
           ),
           part,
         ];
-        commitModel(
-          updateBlockConfig(modelRef.current, targetBlockId, {
-            parts: updatedParts,
-          }),
-        );
+        const currentModel = modelRef.current;
+        const nextModel = updateBlockConfig(currentModel, targetBlockId, {
+          parts: updatedParts,
+        });
+        if (nextModel !== currentModel) {
+          pushUndo(currentModel);
+          commitModel(nextModel);
+        }
       }
     } else {
       setPaletteTab("parts");
@@ -684,13 +761,18 @@ export function FactorySimulationEditor({
 
   function handleMoveBlock(blockId: string, position: GridPosition) {
     const current = modelRef.current;
-    const updated = moveBlock(current, blockId, position);
-    if (updated !== current) {
-      commitModel(updated);
-      setMovingBlockId((current) => (current === blockId ? null : current));
-      setHoveredBlockId(null);
-      setSelectedBlockId(blockId);
+    const result = tryMoveBlock(current, blockId, position);
+    if (!result.ok) {
+      setSaveMessage(result.reason);
+      return;
     }
+    if (result.value !== current) {
+      pushUndo(current);
+      commitModel(result.value);
+    }
+    setMovingBlockId((current) => (current === blockId ? null : current));
+    setHoveredBlockId(null);
+    setSelectedBlockId(blockId);
   }
 
   function handleDeleteBlock() {
@@ -709,19 +791,11 @@ export function FactorySimulationEditor({
       return;
     }
 
-    const connectedWires = current.wires.filter(
-      (wire) => wire.from === blockId || wire.to === blockId,
-    );
     const nextModel = deleteBlock(current, blockId);
     if (nextModel === current) {
       return;
     }
-    pushUndo({
-      type: "restore",
-      block,
-      index: current.blocks.indexOf(block),
-      wires: connectedWires,
-    });
+    pushUndo(current);
     commitModel(nextModel);
     setSelectedBlockId((currentId) => (currentId === blockId ? null : currentId));
     setHoveredBlockId((currentId) => (currentId === blockId ? null : currentId));
@@ -737,22 +811,50 @@ export function FactorySimulationEditor({
       return;
     }
 
-    if (pendingSourceId !== blockId) {
-      const wireId = `wire-${nextWireId.current++}`;
-      const current = modelRef.current;
-      const nextModel = connectBlocks(
-        current,
-        wireId,
-        pendingSourceId,
-        blockId,
-      );
-      if (nextModel !== current) {
-        pushUndo({ type: "remove-wire", wireId });
-        commitModel(nextModel);
-      }
+    if (pendingSourceId === blockId) {
+      setPendingSourceId(null);
+      setSaveMessage("Connection cancelled: a block cannot connect to itself.");
+      return;
     }
 
+    const wireId = `wire-${nextWireId.current++}`;
+    const current = modelRef.current;
+    const result = tryConnectBlocks(current, wireId, pendingSourceId, blockId);
     setPendingSourceId(null);
+    if (!result.ok) {
+      setSaveMessage(result.reason);
+      return;
+    }
+    if (result.value !== current) {
+      pushUndo(current);
+      commitModel(result.value);
+      setSaveMessage("Connection created. Press Ctrl+Z to undo.");
+    }
+  }
+
+  function handleDragConnect(fromId: string, targetId: string | null) {
+    if (targetId === null) {
+      setSaveMessage(
+        "Connection cancelled: drop the handle on another block to connect.",
+      );
+      return;
+    }
+    if (fromId === targetId) {
+      setSaveMessage("Connection cancelled: a block cannot connect to itself.");
+      return;
+    }
+    const wireId = `wire-${nextWireId.current++}`;
+    const current = modelRef.current;
+    const result = tryConnectBlocks(current, wireId, fromId, targetId);
+    if (!result.ok) {
+      setSaveMessage(result.reason);
+      return;
+    }
+    if (result.value !== current) {
+      pushUndo(current);
+      commitModel(result.value);
+      setSaveMessage("Connection created. Press Ctrl+Z to undo.");
+    }
   }
 
   function clearInspectorHover() {
@@ -789,8 +891,9 @@ export function FactorySimulationEditor({
   }
 
   function clearGrid() {
+    const current = modelRef.current;
+    pushUndo(current);
     commitModel(createSimulationModel());
-    clearUndo();
     setPlayback(null);
     setRunSource(null);
     setRunFeedback(null);
@@ -801,11 +904,215 @@ export function FactorySimulationEditor({
     setMovingBlockId(null);
     setPlacementTemplateId(null);
     setConfirmClear(false);
-    setSaveMessage("Grid cleared. Save to keep the empty design after restart.");
+    setSaveMessage(
+      "Grid cleared. Press Ctrl+Z to undo; save to keep the empty design after restart.",
+    );
   }
 
   function handlePartsChange(blockId: string, parts: FactoryPart[]) {
-    commitModel(updateBlockConfig(modelRef.current, blockId, { parts }));
+    const current = modelRef.current;
+    const next = updateBlockConfig(current, blockId, { parts });
+    if (next !== current) {
+      pushUndo(current);
+      commitModel(next);
+    }
+  }
+
+  function handleBlockConfigChange(
+    blockId: string,
+    updates: Partial<SimulationBlock["config"]>,
+  ) {
+    const current = modelRef.current;
+    const next = updateBlockConfig(current, blockId, updates);
+    if (next !== current) {
+      pushUndo(current);
+      commitModel(next);
+    }
+  }
+
+  function handleRenameBlock(oldId: string, nextId: string): string | null {
+    const current = modelRef.current;
+    const result = renameBlock(current, oldId, nextId);
+    if (!result.ok) {
+      return result.reason;
+    }
+    if (result.value === current) {
+      return null;
+    }
+    pushUndo(current);
+    commitModel(result.value);
+    setSelectedBlockId((id) => (id === oldId ? nextId : id));
+    setHoveredBlockId((id) => (id === oldId ? nextId : id));
+    setMovingBlockId((id) => (id === oldId ? nextId : id));
+    setPendingSourceId((id) => (id === oldId ? nextId : id));
+    setSaveMessage(
+      `Renamed block "${oldId}" to "${nextId}"; wires and calendars updated.`,
+    );
+    return null;
+  }
+
+  function handlePositionChange(
+    blockId: string,
+    position: GridPosition,
+  ): string | null {
+    const current = modelRef.current;
+    const result = tryMoveBlock(current, blockId, position);
+    if (!result.ok) {
+      return result.reason;
+    }
+    if (result.value !== current) {
+      pushUndo(current);
+      commitModel(result.value);
+    }
+    return null;
+  }
+
+  function handlePartApply(
+    blockId: string,
+    part: FactoryPart,
+  ): string | null {
+    const current = modelRef.current;
+    const result = upsertBlockPart(current, blockId, part);
+    if (!result.ok) {
+      return result.reason;
+    }
+    if (result.value !== current) {
+      pushUndo(current);
+      commitModel(result.value);
+    }
+    return null;
+  }
+
+  function handlePartRemove(blockId: string, type: FactoryPartType) {
+    const current = modelRef.current;
+    const next = removeBlockPart(current, blockId, type);
+    if (next !== current) {
+      pushUndo(current);
+      commitModel(next);
+      setSaveMessage(`Removed ${type} part from the block.`);
+    }
+  }
+
+  function handleKindChange(
+    blockId: string,
+    kind: BlockType | "custom",
+  ): string | null {
+    const current = modelRef.current;
+    const result = switchBlockKind(current, blockId, kind);
+    if (!result.ok) {
+      return result.reason;
+    }
+    if (result.value !== current) {
+      pushUndo(current);
+      commitModel(result.value);
+      if (kind !== "custom") {
+        const targetPartType =
+          kind === "assembler"
+            ? "processor"
+            : kind === "destination"
+              ? "sink"
+              : kind;
+        const block = result.value.blocks.find((b) => b.id === blockId);
+        const kept = block?.config.parts.filter(
+          (part) => part.type !== targetPartType,
+        );
+        if (kept && kept.length > 0) {
+          setSaveMessage(
+            `Switched machine type; kept ${kept
+              .map((part) => part.type)
+              .join(", ")} part(s) for manual review.`,
+          );
+        }
+      }
+    }
+    return null;
+  }
+
+  function handleApplyPartTemplate(template: PartTemplate) {
+    if (!inspectedBlock) {
+      setSaveMessage("Select a block before applying a saved part.");
+      return;
+    }
+    const current = modelRef.current;
+    const result = upsertBlockPart(current, inspectedBlock.id, template.part);
+    if (!result.ok) {
+      setSaveMessage(result.reason);
+      return;
+    }
+    if (result.value === current) {
+      setSaveMessage(
+        `"${template.name}" matches the block's ${template.part.type} part already.`,
+      );
+      return;
+    }
+    pushUndo(current);
+    commitModel(result.value);
+    setSaveMessage(
+      `Applied "${template.name}" to ${inspectedBlock.config.name}.`,
+    );
+  }
+
+  async function commitRenameTemplate(
+    kind: "part" | "block",
+    id: string,
+    name: string,
+  ) {
+    if (kind === "part") {
+      const result = renamePartTemplate(partTemplatesRef.current, id, name);
+      if (!result.ok) {
+        setTemplateError(result.reason);
+        return;
+      }
+      commitPartTemplates(result.value);
+    } else {
+      const result = renameBlockTemplate(templatesRef.current, id, name);
+      if (!result.ok) {
+        setTemplateError(result.reason);
+        return;
+      }
+      commitTemplates(result.value);
+    }
+    setRenamingTemplate(null);
+    setTemplateError(null);
+    if (await saveDesign()) {
+      setSaveMessage("Renamed the saved template.");
+    }
+  }
+
+  async function confirmDeleteTemplate() {
+    if (!pendingTemplateDelete) {
+      return;
+    }
+    const { kind, id } = pendingTemplateDelete;
+    setPendingTemplateDelete(null);
+    if (kind === "part") {
+      const template = partTemplatesRef.current.find((entry) => entry.id === id);
+      if (!template) {
+        return;
+      }
+      commitPartTemplates(deletePartTemplate(partTemplatesRef.current, id));
+      if (createdPart?.id === id) {
+        setCreatedPart(null);
+      }
+      setSaveMessage(
+        `Deleted saved part "${template.name}"; assigned block copies are unaffected.`,
+      );
+    } else {
+      const template = templatesRef.current.find((entry) => entry.id === id);
+      if (!template) {
+        return;
+      }
+      commitTemplates(deleteBlockTemplate(templatesRef.current, id));
+      if (placementTemplateId === id) {
+        setPlacementTemplateId(null);
+      }
+      setSaveMessage(
+        `Deleted block type "${template.config.name}"; placed blocks are unaffected.`,
+      );
+    }
+    if (await saveDesign()) {
+      setSaveMessage("Template deletion saved on this device.");
+    }
   }
 
   function handleSelectBlock(blockId: string) {
@@ -827,14 +1134,9 @@ export function FactorySimulationEditor({
     }
 
     const current = modelRef.current;
-    const index = current.wires.findIndex((wire) => wire.id === inspectedWire.id);
     const nextModel = reverseWire(current, inspectedWire.id);
-    if (nextModel !== current && index >= 0) {
-      pushUndo({
-        type: "restore-wire",
-        wire: current.wires[index],
-        index,
-      });
+    if (nextModel !== current) {
+      pushUndo(current);
       commitModel(nextModel);
     }
   }
@@ -845,14 +1147,9 @@ export function FactorySimulationEditor({
     }
 
     const current = modelRef.current;
-    const index = current.wires.findIndex((wire) => wire.id === inspectedWire.id);
     const nextModel = deleteWire(current, inspectedWire.id);
-    if (nextModel !== current && index >= 0) {
-      pushUndo({
-        type: "restore-wire",
-        wire: current.wires[index],
-        index,
-      });
+    if (nextModel !== current) {
+      pushUndo(current);
       commitModel(nextModel);
       setSelectedWireId(null);
     }
@@ -864,14 +1161,9 @@ export function FactorySimulationEditor({
     }
 
     const current = modelRef.current;
-    const index = current.wires.findIndex((wire) => wire.id === inspectedWire.id);
     const nextModel = updateWireDelay(current, inspectedWire.id, delayTicks);
-    if (nextModel !== current && index >= 0) {
-      pushUndo({
-        type: "restore-wire",
-        wire: current.wires[index],
-        index,
-      });
+    if (nextModel !== current) {
+      pushUndo(current);
       commitModel(nextModel);
     }
   }
@@ -917,6 +1209,7 @@ export function FactorySimulationEditor({
           onPlace={handlePlace}
           onMoveBlock={handleMoveBlock}
           onWireBlock={handleWireBlock}
+          onDragConnect={handleDragConnect}
           onDeleteBlock={handleDeleteBlockById}
           onSelectBlock={handleSelectBlock}
           onSelectWire={handleSelectWire}
@@ -956,13 +1249,33 @@ export function FactorySimulationEditor({
             onChange={
               inspectedBlock
                 ? (updates) =>
-                    commitModel(
-                      updateBlockConfig(
-                        modelRef.current,
-                        inspectedBlock.id,
-                        updates,
-                      ),
-                    )
+                    handleBlockConfigChange(inspectedBlock.id, updates)
+                : undefined
+            }
+            onRenameBlock={
+              inspectedBlock
+                ? (nextId) => handleRenameBlock(inspectedBlock.id, nextId)
+                : undefined
+            }
+            onPositionChange={
+              inspectedBlock
+                ? (position) =>
+                    handlePositionChange(inspectedBlock.id, position)
+                : undefined
+            }
+            onPartApply={
+              inspectedBlock
+                ? (part) => handlePartApply(inspectedBlock.id, part)
+                : undefined
+            }
+            onPartRemove={
+              inspectedBlock
+                ? (type) => handlePartRemove(inspectedBlock.id, type)
+                : undefined
+            }
+            onKindChange={
+              inspectedBlock
+                ? (kind) => handleKindChange(inspectedBlock.id, kind)
                 : undefined
             }
             onClose={closeInspector}
@@ -1108,6 +1421,7 @@ export function FactorySimulationEditor({
                 partTemplates={partTemplates}
                 createdPart={createdPart}
                 editable={state === SimulationState.Edit}
+                inspectedBlockId={inspectedBlock?.id ?? null}
                 onSave={handlePartsChange}
                 onCreatePart={openNewPartDialog}
               />
@@ -1155,30 +1469,142 @@ export function FactorySimulationEditor({
           )}
           {paletteTab === "blocks" && templates.map((template) => {
             const type = getBlockType(template.config);
+            const renaming =
+              renamingTemplate?.kind === "block" &&
+              renamingTemplate.id === template.id;
             return (
-              <button
+              <div
                 key={template.id}
-                type="button"
-                disabled={state !== SimulationState.Edit}
-                aria-pressed={placementTemplateId === template.id}
-                onClick={() =>
-                  setPlacementTemplateId((current) =>
-                    current === template.id ? null : template.id,
-                  )
-                }
-                style={{
-                  borderColor: BLOCK_TYPE_COLORS[type].border,
-                  backgroundColor: BLOCK_TYPE_COLORS[type].background,
-                  color: BLOCK_TYPE_COLORS[type].foreground,
-                }}
-                className={`shrink-0 rounded-lg border px-3 py-2 text-xs font-semibold transition-shadow hover:shadow-sm disabled:cursor-not-allowed disabled:opacity-50 ${
-                  placementTemplateId === template.id
-                    ? "ring-2 ring-indigo-500 ring-offset-1"
-                    : ""
-                }`}
+                className="flex shrink-0 items-center gap-1 rounded-lg border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-1.5 py-1"
               >
-                + {template.config.name}
-              </button>
+                {renaming ? (
+                  <form
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void commitRenameTemplate(
+                        "block",
+                        template.id,
+                        renamingTemplate.name,
+                      );
+                    }}
+                    className="flex items-center gap-1"
+                  >
+                    <input
+                      autoFocus
+                      aria-label={`Rename block type ${template.config.name}`}
+                      value={renamingTemplate.name}
+                      onChange={(event) =>
+                        setRenamingTemplate({
+                          kind: "block",
+                          id: template.id,
+                          name: event.currentTarget.value,
+                        })
+                      }
+                      className="h-7 w-32 rounded-md border border-[var(--sim-panel-border)] px-1.5 text-xs text-[var(--sim-text-primary)]"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded px-1.5 py-1 text-[10px] font-semibold text-[var(--sim-accent-text)] hover:bg-[var(--sim-surface-hover)]"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenamingTemplate(null);
+                        setTemplateError(null);
+                      }}
+                      className="rounded px-1.5 py-1 text-[10px] text-[var(--sim-text-muted)] hover:bg-[var(--sim-surface-hover)]"
+                    >
+                      Cancel
+                    </button>
+                    {templateError && (
+                      <span
+                        role="alert"
+                        className="max-w-40 truncate text-[10px] text-[var(--sim-status-error-text)]"
+                      >
+                        {templateError}
+                      </span>
+                    )}
+                  </form>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={state !== SimulationState.Edit}
+                      aria-pressed={placementTemplateId === template.id}
+                      onClick={() =>
+                        setPlacementTemplateId((current) =>
+                          current === template.id ? null : template.id,
+                        )
+                      }
+                      style={{
+                        borderColor: BLOCK_TYPE_COLORS[type].border,
+                        backgroundColor: BLOCK_TYPE_COLORS[type].background,
+                        color: BLOCK_TYPE_COLORS[type].foreground,
+                      }}
+                      className={`rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-shadow hover:shadow-sm disabled:cursor-not-allowed disabled:opacity-50 ${
+                        placementTemplateId === template.id
+                          ? "ring-2 ring-[var(--sim-accent)] ring-offset-1"
+                          : ""
+                      }`}
+                    >
+                      + {template.config.name}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Rename block type ${template.config.name}`}
+                      disabled={state !== SimulationState.Edit}
+                      onClick={() => {
+                        setRenamingTemplate({
+                          kind: "block",
+                          id: template.id,
+                          name: template.config.name,
+                        });
+                        setTemplateError(null);
+                      }}
+                      className="rounded p-1 text-[var(--sim-text-muted)] hover:bg-[var(--sim-surface-hover)] disabled:opacity-50"
+                    >
+                      <Pencil aria-hidden="true" size={12} />
+                    </button>
+                    {pendingTemplateDelete?.kind === "block" &&
+                    pendingTemplateDelete.id === template.id ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void confirmDeleteTemplate()}
+                          className="rounded bg-[var(--sim-status-error-bg)] px-1.5 py-1 text-[10px] font-semibold text-[var(--sim-status-error-text)]"
+                        >
+                          Delete?
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Cancel block type deletion"
+                          onClick={() => setPendingTemplateDelete(null)}
+                          className="rounded p-1 text-[var(--sim-text-muted)] hover:bg-[var(--sim-surface-hover)]"
+                        >
+                          <X aria-hidden="true" size={12} />
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`Delete block type ${template.config.name}`}
+                        disabled={state !== SimulationState.Edit}
+                        onClick={() =>
+                          setPendingTemplateDelete({
+                            kind: "block",
+                            id: template.id,
+                          })
+                        }
+                        className="rounded p-1 text-[var(--sim-status-error-text)] hover:bg-[var(--sim-status-error-bg)] disabled:opacity-50"
+                      >
+                        <Trash2 aria-hidden="true" size={12} />
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
             );
           })}
           {paletteTab === "blocks" && placementTemplateId && (
@@ -1196,19 +1622,141 @@ export function FactorySimulationEditor({
             </p>
           )}
           {paletteTab === "parts" &&
-            partTemplates.map((template) => (
-              <div
-                key={template.id}
-                className="flex shrink-0 items-center gap-2 rounded-lg border border-neutral-200 bg-white px-3 py-2"
-              >
-                <span className="text-xs font-semibold text-neutral-800">
-                  {template.name}
-                </span>
-                <span className="text-xs text-neutral-500">
-                  {PART_TYPE_LABELS[template.part.type]}
-                </span>
-              </div>
-            ))}
+            partTemplates.map((template) => {
+              const renaming =
+                renamingTemplate?.kind === "part" &&
+                renamingTemplate.id === template.id;
+              return (
+                <div
+                  key={template.id}
+                  className="flex shrink-0 items-center gap-2 rounded-lg border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-2 py-1"
+                >
+                  {renaming ? (
+                    <form
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void commitRenameTemplate(
+                          "part",
+                          template.id,
+                          renamingTemplate.name,
+                        );
+                      }}
+                      className="flex items-center gap-1"
+                    >
+                      <input
+                        autoFocus
+                        aria-label={`Rename part template ${template.name}`}
+                        value={renamingTemplate.name}
+                        onChange={(event) =>
+                          setRenamingTemplate({
+                            kind: "part",
+                            id: template.id,
+                            name: event.currentTarget.value,
+                          })
+                        }
+                        className="h-7 w-32 rounded-md border border-[var(--sim-panel-border)] px-1.5 text-xs text-[var(--sim-text-primary)]"
+                      />
+                      <button
+                        type="submit"
+                        className="rounded px-1.5 py-1 text-[10px] font-semibold text-[var(--sim-accent-text)] hover:bg-[var(--sim-surface-hover)]"
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenamingTemplate(null);
+                          setTemplateError(null);
+                        }}
+                        className="rounded px-1.5 py-1 text-[10px] text-[var(--sim-text-muted)] hover:bg-[var(--sim-surface-hover)]"
+                      >
+                        Cancel
+                      </button>
+                      {templateError && (
+                        <span
+                          role="alert"
+                          className="max-w-40 truncate text-[10px] text-[var(--sim-status-error-text)]"
+                        >
+                          {templateError}
+                        </span>
+                      )}
+                    </form>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={
+                          state !== SimulationState.Edit || !inspectedBlock
+                        }
+                        title={
+                          inspectedBlock
+                            ? `Apply to ${inspectedBlock.config.name} (replaces the ${PART_TYPE_LABELS[template.part.type]} part)`
+                            : "Select a block first to apply this part"
+                        }
+                        onClick={() => handleApplyPartTemplate(template)}
+                        className="rounded px-1.5 py-1 text-xs font-semibold text-[var(--sim-text-primary)] hover:bg-[var(--sim-surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {template.name}
+                      </button>
+                      <span className="text-xs text-neutral-500">
+                        {PART_TYPE_LABELS[template.part.type]}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`Rename part template ${template.name}`}
+                        disabled={state !== SimulationState.Edit}
+                        onClick={() => {
+                          setRenamingTemplate({
+                            kind: "part",
+                            id: template.id,
+                            name: template.name,
+                          });
+                          setTemplateError(null);
+                        }}
+                        className="rounded p-1 text-[var(--sim-text-muted)] hover:bg-[var(--sim-surface-hover)] disabled:opacity-50"
+                      >
+                        <Pencil aria-hidden="true" size={12} />
+                      </button>
+                      {pendingTemplateDelete?.kind === "part" &&
+                      pendingTemplateDelete.id === template.id ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void confirmDeleteTemplate()}
+                            className="rounded bg-[var(--sim-status-error-bg)] px-1.5 py-1 text-[10px] font-semibold text-[var(--sim-status-error-text)]"
+                          >
+                            Delete?
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Cancel part template deletion"
+                            onClick={() => setPendingTemplateDelete(null)}
+                            className="rounded p-1 text-[var(--sim-text-muted)] hover:bg-[var(--sim-surface-hover)]"
+                          >
+                            <X aria-hidden="true" size={12} />
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`Delete part template ${template.name}`}
+                          disabled={state !== SimulationState.Edit}
+                          onClick={() =>
+                            setPendingTemplateDelete({
+                              kind: "part",
+                              id: template.id,
+                            })
+                          }
+                          className="rounded p-1 text-[var(--sim-status-error-text)] hover:bg-[var(--sim-status-error-bg)] disabled:opacity-50"
+                        >
+                          <Trash2 aria-hidden="true" size={12} />
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })}
           {paletteTab === "blocks" && model.blocks.length > 0 && (
             <span className="ml-auto shrink-0 text-xs text-neutral-400">
               {model.blocks.length} placed
@@ -1685,6 +2233,28 @@ export function FactorySimulationEditor({
                 <Save aria-hidden="true" size={14} />
                 <span>Save</span>
               </button>
+              <div className="flex shrink-0 items-center">
+                <button
+                  type="button"
+                  disabled={!canUndo}
+                  aria-label="Undo"
+                  title="Undo (Ctrl+Z)"
+                  onClick={handleUndo}
+                  className="inline-flex h-9 items-center justify-center rounded-l-lg border border-neutral-200 bg-white px-2 text-neutral-700 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Undo2 aria-hidden="true" size={14} />
+                </button>
+                <button
+                  type="button"
+                  disabled={!canRedo}
+                  aria-label="Redo"
+                  title="Redo (Ctrl+Shift+Z or Ctrl+Y)"
+                  onClick={handleRedo}
+                  className="-ml-px inline-flex h-9 items-center justify-center rounded-r-lg border border-neutral-200 bg-white px-2 text-neutral-700 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Redo2 aria-hidden="true" size={14} />
+                </button>
+              </div>
               <button
                 type="button"
                 title="Export schematic as factory-schematic.json"

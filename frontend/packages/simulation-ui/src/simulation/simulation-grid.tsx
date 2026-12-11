@@ -54,6 +54,12 @@ export interface SimulationGridProps {
   onPlace(position: GridPosition): void;
   onMoveBlock(blockId: string, position: GridPosition): void;
   onWireBlock(blockId: string): void;
+  /**
+   * Drag-connect completion. `targetId` is null when the pointer was
+   * released over empty grid space; the editor surfaces the relevant
+   * rejection message (self/duplicate/empty) instead of failing silently.
+   */
+  onDragConnect(fromId: string, targetId: string | null): void;
   onDeleteBlock(blockId: string): void;
   onSelectBlock(blockId: string): void;
   onSelectWire(wireId: string): void;
@@ -67,6 +73,15 @@ interface BlockDrag {
   startX: number;
   startY: number;
   moved: boolean;
+}
+
+interface ConnectDrag {
+  fromId: string;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  moved: boolean;
+  point: GridPoint;
 }
 
 interface Camera {
@@ -134,6 +149,7 @@ export function SimulationGrid({
   onPlace,
   onMoveBlock,
   onWireBlock,
+  onDragConnect,
   onDeleteBlock,
   onToggleFullscreen,
   expandToFill = false,
@@ -146,11 +162,16 @@ export function SimulationGrid({
   const trashRef = useRef<HTMLDivElement>(null);
   const panPointer = useRef<PanPointer | null>(null);
   const blockDrag = useRef<BlockDrag | null>(null);
+  const connectDrag = useRef<ConnectDrag | null>(null);
   const spaceHeld = useRef(false);
   const suppressClick = useRef(false);
   const [dragPreview, setDragPreview] = useState<{
     blockId: string;
     position: GridPosition;
+  } | null>(null);
+  const [connectPreview, setConnectPreview] = useState<{
+    fromId: string;
+    point: GridPoint;
   } | null>(null);
   const [dragOverTrash, setDragOverTrash] = useState(false);
   const [camera, setCamera] = useState<Camera>({
@@ -353,6 +374,25 @@ export function SimulationGrid({
     );
   }
 
+  /** Unquantized grid-space point for the drag-wire preview line. */
+  function getWorldPointFromClientPoint(
+    clientX: number,
+    clientY: number,
+  ): GridPoint | undefined {
+    const bounds = gridRef.current?.getBoundingClientRect();
+    if (!bounds) {
+      return undefined;
+    }
+    return {
+      x:
+        (clientX - bounds.left - bounds.width / 2) / screenScale -
+        camera.panX,
+      y:
+        (clientY - bounds.top - bounds.height / 2) / screenScale -
+        camera.panY,
+    };
+  }
+
   useEffect(() => {
     const element = gridRef.current;
     if (!element) {
@@ -371,6 +411,10 @@ export function SimulationGrid({
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape" && connectDrag.current) {
+        connectDrag.current = null;
+        setConnectPreview(null);
+      }
       if (
         event.code === "Space" &&
         !(event.target instanceof HTMLElement && event.target.isContentEditable) &&
@@ -587,10 +631,97 @@ export function SimulationGrid({
     }
   }
 
+  function startConnectDrag(
+    blockId: string,
+    event: PointerEvent<HTMLButtonElement>,
+  ) {
+    // Space-pan wins; let the event bubble to the grid pan handler.
+    if (!interactive || event.button !== 0 || spaceHeld.current) {
+      return;
+    }
+    const fromBlock = model.blocks.find((block) => block.id === blockId);
+    const fallback = fromBlock
+      ? positionToPoint(fromBlock, GRID)
+      : { x: 0, y: 0 };
+    const point =
+      getWorldPointFromClientPoint(event.clientX, event.clientY) ?? fallback;
+    event.preventDefault();
+    event.stopPropagation();
+    connectDrag.current = {
+      fromId: blockId,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      moved: false,
+      point,
+    };
+    setConnectPreview({ fromId: blockId, point });
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function moveConnectDrag(event: PointerEvent<HTMLButtonElement>) {
+    const drag = connectDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return;
+    }
+    if (
+      !drag.moved &&
+      Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4
+    ) {
+      return;
+    }
+    drag.moved = true;
+    const point = getWorldPointFromClientPoint(event.clientX, event.clientY);
+    if (!point) {
+      return;
+    }
+    drag.point = point;
+    setConnectPreview({ fromId: drag.fromId, point });
+  }
+
+  function finishConnectDrag(event: PointerEvent<HTMLButtonElement>) {
+    const drag = connectDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return;
+    }
+    connectDrag.current = null;
+    setConnectPreview(null);
+    suppressClick.current = true;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    if (!drag.moved) {
+      return;
+    }
+    const target = document.elementFromPoint(event.clientX, event.clientY);
+    const blockElement =
+      target instanceof Element
+        ? target.closest("[data-simulation-block]")
+        : null;
+    const targetId = blockElement?.getAttribute("data-block-id") ?? null;
+    onDragConnect(drag.fromId, targetId && targetId.length > 0 ? targetId : null);
+  }
+
+  function cancelConnectDrag(event: PointerEvent<HTMLButtonElement>) {
+    const drag = connectDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return;
+    }
+    connectDrag.current = null;
+    setConnectPreview(null);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  }
+
   function handleContextMenu(event: MouseEvent<HTMLDivElement>) {
     event.preventDefault();
     if (pendingSourceId) {
       onCancelWire();
+    }
+    if (connectDrag.current) {
+      connectDrag.current = null;
+      setConnectPreview(null);
     }
   }
 
@@ -769,6 +900,36 @@ export function SimulationGrid({
               strokeDasharray="4 3"
             />
           )}
+          {connectPreview &&
+            (() => {
+              const fromBlock = model.blocks.find(
+                (block) => block.id === connectPreview.fromId,
+              );
+              if (!fromBlock) {
+                return null;
+              }
+              const from = positionToPoint(fromBlock, GRID);
+              return (
+                <g pointerEvents="none" aria-hidden="true">
+                  <line
+                    x1={from.x}
+                    y1={from.y}
+                    x2={connectPreview.point.x}
+                    y2={connectPreview.point.y}
+                    stroke="#0072B2"
+                    strokeWidth={2}
+                    strokeDasharray="6 4"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  <circle
+                    cx={connectPreview.point.x}
+                    cy={connectPreview.point.y}
+                    r={5}
+                    fill="#0072B2"
+                  />
+                </g>
+              );
+            })()}
         </svg>
 
       {model.blocks.map((block, index) => {
@@ -859,6 +1020,7 @@ export function SimulationGrid({
             <TooltipTrigger asChild>
               <button
                 data-simulation-block
+                data-block-id={block.id}
                 data-resource-state={machineState}
                 type="button"
                 aria-label={`${block.config.name}, ${machineState}, at column ${block.column + 1}, row ${block.row + 1}`}
@@ -931,11 +1093,31 @@ export function SimulationGrid({
               )}
               {interactive && (
                 <p className="mt-1 border-t border-neutral-700 pt-1 text-neutral-300">
-                  Left-click to inspect · right-click to connect
+                  Left-click to inspect · drag the handle to connect · right-click to connect
                 </p>
               )}
             </TooltipContent>
           </Tooltip>
+          {interactive && !isDragging && (
+            <button
+              type="button"
+              data-connection-handle={block.id}
+              aria-label={`Start connection from ${block.config.name}`}
+              title="Drag to another block to connect"
+              onPointerDown={(event) => startConnectDrag(block.id, event)}
+              onPointerMove={moveConnectDrag}
+              onPointerUp={finishConnectDrag}
+              onPointerCancel={cancelConnectDrag}
+              onClick={(event) => event.stopPropagation()}
+              className="pointer-events-auto absolute z-[2] flex h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-[var(--sim-accent)] bg-[var(--sim-panel-bg)] shadow-sm transition-transform hover:scale-125 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-accent)]"
+              style={{
+                left: `${400 + point.x + 16}px`,
+                top: `${300 + point.y}px`,
+              }}
+            >
+              <span className="sr-only">Connect</span>
+            </button>
+          )}
           </Fragment>
         );
       })}
@@ -1064,13 +1246,14 @@ export function SimulationGrid({
             <ul className="mt-2 space-y-1.5 text-[var(--sim-text-secondary)]">
               <li>Left-click an empty cell to place a block.</li>
               <li>Left-click a block or wire to inspect it.</li>
+              <li>Drag a block’s round handle onto another block to connect them.</li>
               <li>Right-click a source block, then a destination block to connect them.</li>
               <li>Right-click empty space to cancel a pending connection.</li>
               <li>Click a connection to inspect its direction; its arrow points from source to destination.</li>
               <li>Use the connection inspector to reverse or delete a connection.</li>
               <li>Use the inspector’s move button, then click an empty cell to relocate a block.</li>
               <li>Use the inspector’s trash button to delete a block and its connected wires.</li>
-              <li>Press Ctrl+Z (or Cmd+Z on Mac) to undo the last block placement or deletion.</li>
+              <li>Press Ctrl+Z (or Cmd+Z on Mac) to undo, and Ctrl+Shift+Z or Ctrl+Y to redo.</li>
             </ul>
           </section>
           <section aria-labelledby="grid-navigation-title">

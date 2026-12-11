@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   BookmarkPlus,
   Box,
   Copy,
@@ -9,22 +10,39 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type {
-  BlockDailyState,
-  BlockType,
-  FactoryPart,
-  FactoryPartType,
-  ScheduleCalendar,
-  ScheduleCalendarWindow,
-  SimulationBlock,
-  SimulationBlockConfig,
+import {
+  GRID_CELLS_PER_AXIS,
+  type BlockDailyState,
+  type BlockType,
+  type FactoryPart,
+  type FactoryPartType,
+  type ScheduleCalendar,
+  type ScheduleCalendarWindow,
+  type SimulationBlock,
+  type SimulationBlockConfig,
 } from "@orbit/sim-view";
 import {
   STATUS_PRESENTATION,
   createFactoryPart,
   isScheduleValid,
+  partTypeForBlockKind,
 } from "@orbit/sim-view";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
+import { PartFields } from "./part-editor";
+
+const PART_TYPE_NAMES: Record<FactoryPartType, string> = {
+  source: "Source",
+  processor: "Processor",
+  buffer: "Buffer",
+  sink: "Sink",
+};
+
+const BLOCK_KIND_NAMES: Record<BlockType, string> = {
+  source: "Source",
+  assembler: "Assembler",
+  buffer: "Buffer",
+  destination: "Destination",
+};
 
 export interface InspectedConnection {
   wireId: string;
@@ -47,6 +65,19 @@ export interface BlockInspectorProps {
   editable: boolean;
   moveMode: boolean;
   onChange?(updates: Partial<SimulationBlockConfig>): void;
+  /**
+   * Returns null when the rename succeeded, or a visible rejection reason
+   * (blank/duplicate id) when it did not. Wires and calendars cascade in
+   * the model operation behind this callback.
+   */
+  onRenameBlock?(nextId: string): string | null;
+  /** Returns a rejection reason for an occupied/out-of-grid cell. */
+  onPositionChange?(position: { column: number; row: number }): string | null;
+  /** Applies an in-place part edit; null on success, reason on rejection. */
+  onPartApply?(part: FactoryPart): string | null;
+  onPartRemove?(type: FactoryPartType): void;
+  /** Switches machine kind; null on success, reason on rejection. */
+  onKindChange?(kind: BlockType | "custom"): string | null;
   onClose(): void;
   onDelete(): void;
   onSelectBlock(blockId: string): void;
@@ -56,6 +87,66 @@ export interface BlockInspectorProps {
   onSaveTemplate(): void;
   calendar?: ScheduleCalendar | null;
   onCalendarChange?(calendar: ScheduleCalendar | null): void;
+}
+
+interface EditablePartProps {
+  part: FactoryPart;
+  editable: boolean;
+  onApply(part: FactoryPart): string | null;
+  onRemove(type: FactoryPartType): void;
+}
+
+/**
+ * Local draft around the shared PartFields form: invalid intermediate
+ * input stays visible with a rejection reason while the model keeps the
+ * last valid part. Valid edits apply immediately through the model op.
+ */
+function EditablePart({
+  part,
+  editable,
+  onApply,
+  onRemove,
+}: EditablePartProps) {
+  const [draft, setDraft] = useState<FactoryPart>(part);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraft(part);
+    setError(null);
+  }, [part]);
+
+  function apply(next: FactoryPart) {
+    setDraft(next);
+    setError(onApply(next));
+  }
+
+  return (
+    <section className="rounded-lg border border-[var(--sim-panel-border)] p-3">
+      <header className="mb-2 flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-[var(--sim-text-primary)]">
+          {PART_TYPE_NAMES[part.type]}
+        </span>
+        <button
+          type="button"
+          aria-label={`Remove ${PART_TYPE_NAMES[part.type]} part`}
+          disabled={!editable}
+          onClick={() => onRemove(part.type)}
+          className="rounded px-1.5 py-0.5 text-xs font-medium text-[var(--sim-status-error-text)] hover:bg-[var(--sim-status-error-bg)] disabled:opacity-50"
+        >
+          Remove
+        </button>
+      </header>
+      <PartFields part={draft} onChange={apply} disabled={!editable} />
+      {error && (
+        <p
+          role="alert"
+          className="mt-2 text-xs leading-relaxed text-[var(--sim-status-error-text)]"
+        >
+          {error}
+        </p>
+      )}
+    </section>
+  );
 }
 
 function isBlockType(value: string): value is BlockType | "custom" {
@@ -77,6 +168,11 @@ export function BlockInspector({
   editable,
   moveMode,
   onChange,
+  onRenameBlock,
+  onPositionChange,
+  onPartApply,
+  onPartRemove,
+  onKindChange,
   onClose,
   onDelete,
   onSelectBlock,
@@ -89,7 +185,25 @@ export function BlockInspector({
 }: BlockInspectorProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [newPeriodDays, setNewPeriodDays] = useState(7);
-  const selectedType: BlockType | "custom" =
+  const [nameDraft, setNameDraft] = useState(block?.config.name ?? "");
+  const [nameError, setNameError] = useState<string | null>(null);
+  const [capacityDraft, setCapacityDraft] = useState(
+    block ? String(block.config.capacityPerMinute) : "",
+  );
+  const [capacityError, setCapacityError] = useState<string | null>(null);
+  const [idDraft, setIdDraft] = useState(block?.id ?? "");
+  const [idError, setIdError] = useState<string | null>(null);
+  const [columnDraft, setColumnDraft] = useState(
+    block ? String(block.column) : "",
+  );
+  const [rowDraft, setRowDraft] = useState(block ? String(block.row) : "");
+  const [positionError, setPositionError] = useState<string | null>(null);
+  const [kindChoice, setKindChoice] = useState<BlockType | "custom" | null>(
+    null,
+  );
+  const [kindError, setKindError] = useState<string | null>(null);
+
+  const derivedType: BlockType | "custom" =
     !block || block.config.parts.length !== 1
       ? "custom"
       : block.config.parts[0].type === "processor"
@@ -97,8 +211,21 @@ export function BlockInspector({
         : block.config.parts[0].type === "sink"
           ? "destination"
           : block.config.parts[0].type;
+  const selectedType = kindChoice ?? derivedType;
+  const kindPartType =
+    selectedType === "custom" ? null : partTypeForBlockKind(selectedType);
+  const incompatibleParts =
+    block && kindPartType
+      ? block.config.parts.filter((part) => part.type !== kindPartType)
+      : [];
 
   function changeBlockType(type: BlockType | "custom") {
+    setKindChoice(type);
+    if (onKindChange) {
+      setKindError(onKindChange(type));
+      return;
+    }
+    // Fallback for hosts that have not adopted the kind-switch operation.
     if (type === "custom") {
       onChange?.({ parts: [] });
       return;
@@ -115,7 +242,106 @@ export function BlockInspector({
   useEffect(() => {
     setConfirmDelete(false);
     setNewPeriodDays(7);
+    setNameError(null);
+    setCapacityError(null);
+    setIdError(null);
+    setPositionError(null);
+    setKindError(null);
+    setKindChoice(null);
   }, [block?.id]);
+
+  // Keep drafts in step with external changes (undo, template apply) while
+  // still letting an invalid draft remain visible until the user fixes it.
+  useEffect(() => {
+    setNameDraft(block?.config.name ?? "");
+  }, [block?.id, block?.config.name]);
+  useEffect(() => {
+    setCapacityDraft(
+      block ? String(block.config.capacityPerMinute) : "",
+    );
+  }, [block?.id, block?.config.capacityPerMinute]);
+  useEffect(() => {
+    setIdDraft(block?.id ?? "");
+  }, [block?.id]);
+  useEffect(() => {
+    setColumnDraft(block ? String(block.column) : "");
+    setRowDraft(block ? String(block.row) : "");
+  }, [block?.id, block?.column, block?.row]);
+
+  function commitName() {
+    if (!block) {
+      return;
+    }
+    const next = nameDraft.trim();
+    if (next.length === 0) {
+      setNameError("Block name cannot be blank; the last valid name is kept.");
+      return;
+    }
+    setNameError(null);
+    if (next !== block.config.name) {
+      onChange?.({ name: next });
+    }
+  }
+
+  function commitCapacity() {
+    if (!block) {
+      return;
+    }
+    const raw = capacityDraft.trim();
+    const value = Number(raw);
+    if (raw.length === 0 || !Number.isFinite(value) || value < 0) {
+      setCapacityError(
+        "Capacity must be a number of 0 or more; the last valid value is kept.",
+      );
+      return;
+    }
+    setCapacityError(null);
+    if (value !== block.config.capacityPerMinute) {
+      onChange?.({ capacityPerMinute: value });
+    }
+  }
+
+  function commitId() {
+    if (!block) {
+      return;
+    }
+    const next = idDraft.trim();
+    if (next.length === 0) {
+      setIdError("Block id cannot be blank; the last valid id is kept.");
+      return;
+    }
+    if (next === block.id) {
+      setIdError(null);
+      return;
+    }
+    setIdError(onRenameBlock?.(next) ?? null);
+  }
+
+  function commitPosition() {
+    if (!block) {
+      return;
+    }
+    const column = Number(columnDraft);
+    const row = Number(rowDraft);
+    if (
+      columnDraft.trim().length === 0 ||
+      rowDraft.trim().length === 0 ||
+      !Number.isInteger(column) ||
+      !Number.isInteger(row) ||
+      column < 0 ||
+      column >= GRID_CELLS_PER_AXIS ||
+      row < 0 ||
+      row >= GRID_CELLS_PER_AXIS
+    ) {
+      setPositionError(
+        `Column and row must be whole numbers between 0 and ${GRID_CELLS_PER_AXIS - 1}.`,
+      );
+      return;
+    }
+    setPositionError(
+      onPositionChange?.({ column, row }) ?? null,
+    );
+  }
 
   const resourceStatus = dailyState?.resource?.status;
   const resourcePresentation = resourceStatus
@@ -351,6 +577,90 @@ export function BlockInspector({
                 <Settings2 aria-hidden="true" size={14} />
                 Configuration
               </h3>
+              <div className="mb-4 space-y-3 rounded-lg border border-[var(--sim-panel-border-soft)] p-3">
+                <label className="block text-xs font-medium text-[var(--sim-text-secondary)]">
+                  Block ID
+                  <input
+                    aria-label="Block ID"
+                    type="text"
+                    value={idDraft}
+                    disabled={!editable}
+                    onChange={(event) => setIdDraft(event.currentTarget.value)}
+                    onBlur={commitId}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        commitId();
+                      }
+                    }}
+                    className="mt-1.5 block h-9 w-full rounded-md border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-2.5 font-mono text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
+                  />
+                  {idError && (
+                    <span
+                      role="alert"
+                      className="mt-1 block font-normal text-[var(--sim-status-error-text)]"
+                    >
+                      {idError}
+                    </span>
+                  )}
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block text-xs font-medium text-[var(--sim-text-secondary)]">
+                    Column (0-{GRID_CELLS_PER_AXIS - 1})
+                    <input
+                      aria-label="Block column"
+                      type="number"
+                      min="0"
+                      max={GRID_CELLS_PER_AXIS - 1}
+                      step="1"
+                      value={columnDraft}
+                      disabled={!editable}
+                      onChange={(event) =>
+                        setColumnDraft(event.currentTarget.value)
+                      }
+                      onBlur={commitPosition}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          commitPosition();
+                        }
+                      }}
+                      className="mt-1.5 block h-9 w-full rounded-md border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-2 font-mono text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
+                    />
+                  </label>
+                  <label className="block text-xs font-medium text-[var(--sim-text-secondary)]">
+                    Row (0-{GRID_CELLS_PER_AXIS - 1})
+                    <input
+                      aria-label="Block row"
+                      type="number"
+                      min="0"
+                      max={GRID_CELLS_PER_AXIS - 1}
+                      step="1"
+                      value={rowDraft}
+                      disabled={!editable}
+                      onChange={(event) =>
+                        setRowDraft(event.currentTarget.value)
+                      }
+                      onBlur={commitPosition}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          commitPosition();
+                        }
+                      }}
+                      className="mt-1.5 block h-9 w-full rounded-md border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-2 font-mono text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
+                    />
+                  </label>
+                </div>
+                {positionError && (
+                  <p
+                    role="alert"
+                    className="text-xs leading-relaxed text-[var(--sim-status-error-text)]"
+                  >
+                    {positionError}
+                  </p>
+                )}
+              </div>
               <label className="mb-3 block text-xs font-medium text-[var(--sim-text-secondary)]">
                 Machine type
                 <select
@@ -376,31 +686,98 @@ export function BlockInspector({
                   </option>
                 </select>
               </label>
+              {kindError && (
+                <p
+                  role="alert"
+                  className="mb-3 text-xs leading-relaxed text-[var(--sim-status-error-text)]"
+                >
+                  {kindError}
+                </p>
+              )}
+              {block.config.parts.length > 1 && (
+                <div className="mb-3 flex gap-2 rounded-lg bg-[var(--sim-status-warning-bg)] p-2.5 text-xs leading-relaxed text-[var(--sim-status-warning-text)]">
+                  <AlertTriangle
+                    aria-hidden="true"
+                    className="mt-0.5 shrink-0"
+                    size={14}
+                  />
+                  <p>
+                    Multiple part types are kept:{" "}
+                    {block.config.parts
+                      .map((part) => PART_TYPE_NAMES[part.type])
+                      .join(", ")}
+                    . Nothing was discarded; remove any part that does not
+                    belong to this machine below.
+                  </p>
+                </div>
+              )}
+              {kindChoice &&
+                selectedType !== "custom" &&
+                incompatibleParts.length > 0 && (
+                  <p
+                    role="status"
+                    className="mb-3 rounded-lg bg-[var(--sim-status-warning-bg)] p-2.5 text-xs leading-relaxed text-[var(--sim-status-warning-text)]"
+                  >
+                    Kept parts that do not fit the{" "}
+                    {BLOCK_KIND_NAMES[selectedType]} machine:{" "}
+                    {incompatibleParts
+                      .map((part) => PART_TYPE_NAMES[part.type])
+                      .join(", ")}
+                    . Remove them below if unintended.
+                  </p>
+                )}
               <label className="mb-3 block text-xs font-medium text-[var(--sim-text-secondary)]">
                 Name
                 <input
                   type="text"
-                  value={block.config.name}
+                  value={nameDraft}
                   disabled={!editable}
-                  onChange={(event) => onChange?.({ name: event.target.value })}
-                  className="mt-1.5 block h-9 w-full rounded-md border border-[var(--sim-panel-border)] px-2.5 text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
+                  onChange={(event) => setNameDraft(event.currentTarget.value)}
+                  onBlur={commitName}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      commitName();
+                    }
+                  }}
+                  className="mt-1.5 block h-9 w-full rounded-md border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-2.5 text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
                 />
+                {nameError && (
+                  <span
+                    role="alert"
+                    className="mt-1 block font-normal text-[var(--sim-status-error-text)]"
+                  >
+                    {nameError}
+                  </span>
+                )}
               </label>
               <label className="mb-4 block text-xs font-medium text-[var(--sim-text-secondary)]">
                 Capacity (units/day)
                 <input
                   type="number"
                   min="0"
-                  value={block.config.capacityPerMinute}
+                  value={capacityDraft}
                   disabled={!editable}
-                  onChange={(event) => {
-                    const value = Number(event.target.value);
-                    if (Number.isFinite(value) && value >= 0) {
-                      onChange?.({ capacityPerMinute: value });
+                  onChange={(event) =>
+                    setCapacityDraft(event.currentTarget.value)
+                  }
+                  onBlur={commitCapacity}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      commitCapacity();
                     }
                   }}
-                  className="mt-1.5 block h-9 w-full rounded-md border border-[var(--sim-panel-border)] px-2.5 text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
+                  className="mt-1.5 block h-9 w-full rounded-md border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-2.5 text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
                 />
+                {capacityError && (
+                  <span
+                    role="alert"
+                    className="mt-1 block font-normal text-[var(--sim-status-error-text)]"
+                  >
+                    {capacityError}
+                  </span>
+                )}
               </label>
               <label className="flex cursor-pointer items-center justify-between gap-3 text-sm text-[var(--sim-text-secondary)]">
                 <span>Enabled</span>
@@ -414,6 +791,33 @@ export function BlockInspector({
                   className="h-4 w-4 accent-[var(--sim-accent)] disabled:cursor-not-allowed"
                 />
               </label>
+              <div className="mt-4 border-t border-[var(--sim-panel-border-soft)] pt-3">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-[var(--sim-text-muted)]">
+                  Assigned parts ({block.config.parts.length})
+                </h4>
+                <p className="mt-1 text-xs text-[var(--sim-text-muted)]">
+                  Edit a part here to change only this block; no new saved part
+                  template is created.
+                </p>
+                {block.config.parts.length === 0 ? (
+                  <p className="mt-2 rounded-lg border border-dashed border-[var(--sim-panel-border)] p-2.5 text-xs text-[var(--sim-text-muted)]">
+                    No parts assigned. Use the Part editor or apply a saved
+                    part from the Parts palette.
+                  </p>
+                ) : (
+                  <div className="mt-2 space-y-3">
+                    {block.config.parts.map((part) => (
+                      <EditablePart
+                        key={`${block.id}:${part.type}`}
+                        part={part}
+                        editable={editable && Boolean(onPartApply)}
+                        onApply={(nextPart) => onPartApply?.(nextPart) ?? null}
+                        onRemove={(type) => onPartRemove?.(type)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
               <div className="mt-4 border-t border-[var(--sim-panel-border-soft)] pt-3">
                 <h4 className="text-xs font-semibold uppercase tracking-wide text-[var(--sim-text-muted)]">
                   Working days

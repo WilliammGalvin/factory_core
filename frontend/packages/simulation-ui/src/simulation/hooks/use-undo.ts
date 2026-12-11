@@ -1,82 +1,69 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import {
-  deleteBlock,
-  deleteWire,
-  restoreBlock,
-  type SimulationBlock,
+  createModelHistory,
+  recordModelHistory,
+  redoModelHistory,
+  undoModelHistory,
+  type ModelHistory,
   type SimulationModel,
-  type SimulationWire,
 } from "@orbit/sim-view";
 
 /**
- * Action-token undo, extracted verbatim from the editor component for
- * this unit (behavior preserved; the history redesign is a later unit).
- * Callers push an inverse token when they mutate the model; `undoLast`
- * applies the most recent token and pops it only when the model actually
- * changes, exactly like the original Ctrl+Z handler.
+ * Bounded whole-model undo/redo history (model plus its embedded schedule).
+ *
+ * Callers push the current model before committing a mutated model; every
+ * mutation kind (place, move, name/capacity, part, wire, schedule edit,
+ * clear-grid) is captured without per-action inverse tokens. The history
+ * keeps at most {@link MODEL_HISTORY_LIMIT} prior states; a new edit clears
+ * the redo branch. Undo/redo return the next model for the caller to commit.
  */
-export type EditorUndoAction =
-  | { type: "remove"; blockId: string }
-  | {
-      type: "restore";
-      block: SimulationBlock;
-      index: number;
-      wires: SimulationWire[];
-    }
-  | { type: "remove-wire"; wireId: string }
-  | { type: "restore-wire"; wire: SimulationWire; index: number };
-
-export interface UndoOutcome {
-  action: EditorUndoAction;
-  nextModel: SimulationModel;
-}
-
-function applyUndoAction(
-  action: EditorUndoAction,
-  current: SimulationModel,
-): SimulationModel {
-  if (action.type === "remove") {
-    return deleteBlock(current, action.blockId);
-  }
-  if (action.type === "restore") {
-    return restoreBlock(current, action.block, action.wires, action.index);
-  }
-  if (action.type === "remove-wire") {
-    return deleteWire(current, action.wireId);
-  }
-  const wires = [...current.wires];
-  const existingIndex = wires.findIndex((wire) => wire.id === action.wire.id);
-  if (existingIndex >= 0) {
-    wires[existingIndex] = action.wire;
-  } else {
-    wires.splice(Math.min(action.index, wires.length), 0, action.wire);
-  }
-  return { ...current, wires };
-}
-
 export function useUndo() {
-  const undoStack = useRef<EditorUndoAction[]>([]);
+  const historyRef = useRef<ModelHistory>(createModelHistory());
+  const [depths, setDepths] = useState({ past: 0, future: 0 });
 
-  function pushUndo(action: EditorUndoAction): void {
-    undoStack.current.push(action);
+  function syncDepths(): void {
+    setDepths({
+      past: historyRef.current.past.length,
+      future: historyRef.current.future.length,
+    });
+  }
+
+  function pushUndo(previous: SimulationModel): void {
+    historyRef.current = recordModelHistory(historyRef.current, previous);
+    syncDepths();
   }
 
   function clearUndo(): void {
-    undoStack.current = [];
+    historyRef.current = createModelHistory();
+    syncDepths();
   }
 
-  function undoLast(current: SimulationModel): UndoOutcome | null {
-    const action = undoStack.current[undoStack.current.length - 1];
-    if (!action) {
+  function undoLast(current: SimulationModel): SimulationModel | null {
+    const result = undoModelHistory(historyRef.current, current);
+    if (!result) {
       return null;
     }
-    const nextModel = applyUndoAction(action, current);
-    if (nextModel === current) {
-      return null;
-    }
-    undoStack.current.pop();
-    return { action, nextModel };
+    historyRef.current = result.history;
+    syncDepths();
+    return result.model;
   }
 
-  return { pushUndo, clearUndo, undoLast };
+  function redoLast(current: SimulationModel): SimulationModel | null {
+    const result = redoModelHistory(historyRef.current, current);
+    if (!result) {
+      return null;
+    }
+    historyRef.current = result.history;
+    syncDepths();
+    return result.model;
+  }
+
+  return {
+    pushUndo,
+    clearUndo,
+    undoLast,
+    redoLast,
+    canUndo: depths.past > 0,
+    canRedo: depths.future > 0,
+  };
 }
