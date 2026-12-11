@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ChevronLeft,
@@ -24,7 +24,16 @@ import {
   type SimulationRunSource,
 } from "@orbit/sim-view";
 import { EVENT_TONE_CLASSES, formatEvent } from "./event-format";
-import { StacksChart } from "./stacks-chart";
+
+// Library-level lazy boundary (U2/R27): the stacks chart is a heavy
+// auxiliary only needed when its dialog opens, so the initial editor
+// bundle excludes it. `React.lazy` is bundler-agnostic (the demo shell
+// keeps importing the editor statically, unchanged); tsup's ESM build
+// emits the chart as a separate chunk, and src/index.ts deliberately
+// does not re-export StacksChart so no static path pulls it back in.
+const StacksChart = lazy(() =>
+  import("./stacks-chart").then((module) => ({ default: module.StacksChart })),
+);
 
 function groupEventsByDay(
   events: readonly SimulationEvent[],
@@ -45,6 +54,8 @@ function groupEventsByDay(
 export interface SimulationRunBarProps {
   playback: SimulationPlaybackState;
   source?: SimulationRunSource | null;
+  /** Buffer capacities keyed by `${buffer}|${item}`, forwarded to the stacks chart. */
+  capacities?: ReadonlyMap<string, number>;
   onPlaybackToggle(): void;
   onPlaybackSeek(time: number): void;
   onPlaybackRestart(): void;
@@ -54,6 +65,7 @@ export interface SimulationRunBarProps {
 export function SimulationRunBar({
   playback,
   source,
+  capacities,
   onPlaybackToggle,
   onPlaybackSeek,
   onPlaybackRestart,
@@ -102,7 +114,7 @@ export function SimulationRunBar({
     <>
       <section
         aria-label="Simulation playback"
-        className="absolute bottom-4 left-1/2 flex h-28 w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 items-stretch gap-3 overflow-hidden rounded-xl border border-neutral-300 bg-white/95 px-4 py-2.5 text-xs text-neutral-700 shadow-sm"
+        className="absolute bottom-4 left-1/2 flex h-28 w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 items-stretch gap-3 overflow-hidden rounded-xl border border-[var(--sim-panel-border-strong)] bg-[var(--sim-panel-bg)] px-4 py-2.5 text-xs text-[var(--sim-text-secondary)] shadow-sm"
       >
         <div className="flex min-w-0 flex-1 flex-col justify-center gap-1.5">
           <div className="flex items-center gap-2">
@@ -113,7 +125,7 @@ export function SimulationRunBar({
               aria-label={
                 playback.isPlaying ? "Pause replay" : "Play replay"
               }
-              className="inline-flex h-8 items-center gap-1 rounded-md bg-indigo-600 px-2 text-white disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex h-8 items-center gap-1 rounded-md bg-[var(--sim-accent)] px-2 text-white disabled:cursor-not-allowed disabled:opacity-40"
             >
               {playback.isPlaying ? (
                 <Pause aria-hidden="true" size={14} />
@@ -126,7 +138,7 @@ export function SimulationRunBar({
               type="button"
               onClick={onPlaybackRestart}
               disabled={playback.events.length === 0}
-              className="inline-flex h-8 items-center gap-1 rounded-md border border-neutral-200 px-2 disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-[var(--sim-panel-border)] px-2 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <RotateCcw aria-hidden="true" size={14} />
               Restart
@@ -143,7 +155,7 @@ export function SimulationRunBar({
               }
               aria-label="Previous day"
               title="Previous day"
-              className="inline-flex h-8 items-center gap-1 rounded-md border border-neutral-200 px-2 disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-[var(--sim-panel-border)] px-2 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <ChevronLeft aria-hidden="true" size={14} />
               Prev
@@ -160,7 +172,7 @@ export function SimulationRunBar({
               }
               aria-label="Next day"
               title="Next day"
-              className="inline-flex h-8 items-center gap-1 rounded-md border border-neutral-200 px-2 disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-[var(--sim-panel-border)] px-2 disabled:cursor-not-allowed disabled:opacity-40"
             >
               Next
               <ChevronRight aria-hidden="true" size={14} />
@@ -168,7 +180,7 @@ export function SimulationRunBar({
             {source === "demo" && (
               <span
                 role="status"
-                className="shrink-0 rounded-full border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800"
+                className="shrink-0 rounded-full border border-[var(--sim-status-warning-border)] bg-[var(--sim-status-warning-bg)] px-2 py-1 text-[11px] font-semibold text-[var(--sim-status-warning-text)]"
               >
                 Demo/sample events
               </span>
@@ -181,7 +193,7 @@ export function SimulationRunBar({
                 onChange={(event) =>
                   onPlaybackSpeedChange(Number(event.currentTarget.value))
                 }
-                className="h-8 rounded-md border border-neutral-200 bg-white px-1.5"
+                className="h-8 rounded-md border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-1.5"
               >
                 {PLAYBACK_SPEEDS.map((speed) => (
                   <option key={speed} value={speed}>
@@ -208,16 +220,16 @@ export function SimulationRunBar({
               onChange={(event) =>
                 onPlaybackSeek(Number(event.currentTarget.value))
               }
-              className="min-w-0 flex-1 accent-indigo-600"
+              className="min-w-0 flex-1 accent-[var(--sim-accent)]"
             />
-            <span className="shrink-0 text-neutral-500">
+            <span className="shrink-0 text-[var(--sim-text-muted)]">
               {playedEvents.length}/{playback.events.length} events
             </span>
           </div>
         </div>
         <div
           aria-hidden="true"
-          className="w-px shrink-0 self-stretch bg-neutral-200"
+          className="w-px shrink-0 self-stretch bg-[var(--sim-panel-border)]"
         />
         <div className="flex w-52 shrink-0 flex-col items-stretch justify-center gap-1.5">
           <div className="flex items-stretch gap-1.5">
@@ -225,11 +237,11 @@ export function SimulationRunBar({
               type="button"
               aria-haspopup="dialog"
               onClick={() => setEventsOpen(true)}
-              className="inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-2 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+              className="inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-2 text-xs font-medium text-[var(--sim-text-secondary)] hover:bg-[var(--sim-surface-hover)]"
             >
               <List aria-hidden="true" size={15} />
               <span>View events</span>
-              <span className="rounded-full bg-neutral-100 px-1.5 py-0.5 font-mono text-[11px] text-neutral-600">
+              <span className="rounded-full bg-[var(--sim-surface-hover)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--sim-text-secondary)]">
                 {playedEvents.length}/{playback.events.length}
               </span>
             </button>
@@ -239,13 +251,13 @@ export function SimulationRunBar({
               aria-label="Stacks over time"
               title="Stacks over time"
               onClick={() => setStacksOpen(true)}
-              className="inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-2 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+              className="inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-2 text-xs font-medium text-[var(--sim-text-secondary)] hover:bg-[var(--sim-surface-hover)]"
             >
               <TrendingUp aria-hidden="true" size={15} />
               <span>Stacks</span>
             </button>
           </div>
-          <p className="text-center text-[11px] leading-snug text-neutral-500">
+          <p className="text-center text-[11px] leading-snug text-[var(--sim-text-muted)]">
             Full event details and payloads
           </p>
         </div>
@@ -253,7 +265,7 @@ export function SimulationRunBar({
       {eventsOpen &&
         createPortal(
           <div
-            className="fixed inset-0 z-[70] flex items-center justify-center bg-neutral-950/40 p-4 backdrop-blur-[1px]"
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-[var(--sim-overlay-bg)] p-4 backdrop-blur-[1px]"
             onClick={() => setEventsOpen(false)}
             onKeyDown={(event) => {
               if (event.key === "Escape") {
@@ -269,9 +281,9 @@ export function SimulationRunBar({
               aria-modal="true"
               aria-labelledby="replay-events-title"
               onClick={(event) => event.stopPropagation()}
-              className="flex max-h-[85vh] w-[min(44rem,100%)] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white text-neutral-900 shadow-2xl outline-none"
+              className="flex max-h-[85vh] w-[min(44rem,100%)] flex-col overflow-hidden rounded-xl border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] text-[var(--sim-text-primary)] shadow-2xl outline-none"
             >
-              <div className="flex shrink-0 items-start justify-between gap-4 border-b border-neutral-100 px-5 py-4">
+              <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[var(--sim-panel-border-soft)] px-5 py-4">
                 <div>
                   <h2
                     id="replay-events-title"
@@ -279,12 +291,12 @@ export function SimulationRunBar({
                   >
                     Replayed events
                   </h2>
-                  <p className="mt-1 font-mono text-xs text-neutral-500">
+                  <p className="mt-1 font-mono text-xs text-[var(--sim-text-muted)]">
                     {playedEvents.length} of {playback.events.length} played ·
                     t={playback.currentTime.toFixed(1)}
                   </p>
                   {source === "demo" && (
-                    <p className="mt-1 text-xs font-semibold text-amber-800">
+                    <p className="mt-1 text-xs font-semibold text-[var(--sim-status-warning-text)]">
                       Demo/sample events — not simulator output.
                     </p>
                   )}
@@ -293,7 +305,7 @@ export function SimulationRunBar({
                   <div
                     role="group"
                     aria-label="Event display format"
-                    className="inline-flex rounded-md border border-neutral-200 bg-neutral-50 p-0.5"
+                    className="inline-flex rounded-md border border-[var(--sim-panel-border)] bg-[var(--sim-surface-bg)] p-0.5"
                   >
                     {(["formatted", "raw"] as const).map((view) => (
                       <button
@@ -303,8 +315,8 @@ export function SimulationRunBar({
                         onClick={() => setEventView(view)}
                         className={`rounded px-2 py-1 text-xs font-medium transition-colors ${
                           eventView === view
-                            ? "bg-white text-indigo-700 shadow-sm"
-                            : "text-neutral-500 hover:text-neutral-800"
+                            ? "bg-[var(--sim-panel-bg)] text-[var(--sim-accent-text)] shadow-sm"
+                            : "text-[var(--sim-text-muted)] hover:text-[var(--sim-text-primary)]"
                         }`}
                       >
                         {view === "formatted" ? "Formatted" : "Raw"}
@@ -315,7 +327,7 @@ export function SimulationRunBar({
                     type="button"
                     aria-label="Close replayed events"
                     onClick={() => setEventsOpen(false)}
-                    className="rounded-md p-1 text-neutral-500 hover:bg-neutral-100"
+                    className="rounded-md p-1 text-[var(--sim-text-muted)] hover:bg-[var(--sim-surface-hover)]"
                   >
                     <X aria-hidden="true" size={16} />
                   </button>
@@ -332,14 +344,14 @@ export function SimulationRunBar({
                       {playedEvents.map((event) => (
                         <li
                           key={event.seq}
-                          className="rounded-lg border border-neutral-200 bg-neutral-50 p-3"
+                          className="rounded-lg border border-[var(--sim-panel-border)] bg-[var(--sim-surface-bg)] p-3"
                         >
                           <div className="flex items-center justify-between gap-3 font-medium">
                             <span>
                               #{event.seq} ·{" "}
                               {event.type.replace(/_/g, " ")}
                             </span>
-                            <span className="shrink-0 font-mono text-neutral-500">
+                            <span className="shrink-0 font-mono text-[var(--sim-text-muted)]">
                               t={event.time}
                             </span>
                           </div>
@@ -357,7 +369,7 @@ export function SimulationRunBar({
                     >
                       {groupEventsByDay(playedEvents).map(([day, dayEvents]) => (
                         <section key={day} aria-label={`Day ${day}`}>
-                          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-neutral-500">
+                          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--sim-text-muted)]">
                             Day {day}
                           </h3>
                           <ol className="space-y-2">
@@ -366,17 +378,17 @@ export function SimulationRunBar({
                               return (
                                 <li
                                   key={event.seq}
-                                  className={`rounded-lg border border-l-4 border-neutral-200 bg-white px-3 py-2.5 ${EVENT_TONE_CLASSES[formatted.tone]}`}
+                                  className={`rounded-lg border border-l-4 border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-3 py-2.5 ${EVENT_TONE_CLASSES[formatted.tone]}`}
                                 >
                                   <div className="flex items-center justify-between gap-3">
-                                    <span className="font-semibold text-neutral-900">
+                                    <span className="font-semibold text-[var(--sim-text-primary)]">
                                       #{event.seq} · {formatted.title}
                                     </span>
-                                    <span className="shrink-0 font-mono text-neutral-500">
+                                    <span className="shrink-0 font-mono text-[var(--sim-text-muted)]">
                                       t={event.time}
                                     </span>
                                   </div>
-                                  <p className="mt-0.5 break-words text-sm text-neutral-600">
+                                  <p className="mt-0.5 break-words text-sm text-[var(--sim-text-secondary)]">
                                     {formatted.summary}
                                   </p>
                                 </li>
@@ -388,7 +400,7 @@ export function SimulationRunBar({
                     </div>
                   )
                 ) : (
-                  <p className="text-sm text-neutral-500">
+                  <p className="text-sm text-[var(--sim-text-muted)]">
                     No events were emitted for this run.
                   </p>
                 )}
@@ -400,7 +412,7 @@ export function SimulationRunBar({
       {stacksOpen &&
         createPortal(
           <div
-            className="fixed inset-0 z-[70] flex items-center justify-center bg-neutral-950/40 p-4 backdrop-blur-[1px]"
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-[var(--sim-overlay-bg)] p-4 backdrop-blur-[1px]"
             onClick={() => setStacksOpen(false)}
             onKeyDown={(event) => {
               if (event.key === "Escape") {
@@ -416,9 +428,9 @@ export function SimulationRunBar({
               aria-modal="true"
               aria-labelledby="stacks-over-time-title"
               onClick={(event) => event.stopPropagation()}
-              className="flex max-h-[85vh] w-[min(44rem,100%)] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white text-neutral-900 shadow-2xl outline-none"
+              className="flex max-h-[85vh] w-[min(44rem,100%)] flex-col overflow-hidden rounded-xl border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] text-[var(--sim-text-primary)] shadow-2xl outline-none"
             >
-              <div className="flex shrink-0 items-start justify-between gap-4 border-b border-neutral-100 px-5 py-4">
+              <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[var(--sim-panel-border-soft)] px-5 py-4">
                 <div>
                   <h2
                     id="stacks-over-time-title"
@@ -426,7 +438,7 @@ export function SimulationRunBar({
                   >
                     Stacks over time
                   </h2>
-                  <p className="mt-1 font-mono text-xs text-neutral-500">
+                  <p className="mt-1 font-mono text-xs text-[var(--sim-text-muted)]">
                     Day {currentDayLabel} / {maxDay} · click the chart to
                     seek
                   </p>
@@ -435,17 +447,27 @@ export function SimulationRunBar({
                   type="button"
                   aria-label="Close stacks over time"
                   onClick={() => setStacksOpen(false)}
-                  className="rounded-md p-1 text-neutral-500 hover:bg-neutral-100"
+                  className="rounded-md p-1 text-[var(--sim-text-muted)] hover:bg-[var(--sim-surface-hover)]"
                 >
                   <X aria-hidden="true" size={16} />
                 </button>
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-                <StacksChart
-                  events={playback.events}
-                  currentDay={playback.currentTime}
-                  onPlaybackSeek={onPlaybackSeek}
-                />
+                <Suspense
+                  fallback={
+                    <p className="py-8 text-center text-sm text-[var(--sim-text-muted)]">
+                      Loading stacks chart…
+                    </p>
+                  }
+                >
+                  <StacksChart
+                    events={playback.events}
+                    currentDay={playback.currentTime}
+                    onPlaybackSeek={onPlaybackSeek}
+                    capacities={capacities}
+                    source={source}
+                  />
+                </Suspense>
               </div>
             </div>
           </div>,

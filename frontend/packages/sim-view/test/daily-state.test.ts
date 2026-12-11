@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  STATUS_PRESENTATION,
   buildDayIndex,
+  buildStackPanels,
   deriveDailyStateForBlock,
   deriveDayGridState,
+  getDayTicks,
   getSnapshotAtDay,
   getStacksOverTime,
   resolveSnapshotBlockId,
@@ -264,5 +267,105 @@ describe("snapshot grid derivation", () => {
     const derived = deriveDayGridState(undefined, blocks);
     expect(derived.markers).toEqual([]);
     expect(derived.machineStates.size).toBe(0);
+  });
+});
+
+describe("buildStackPanels (small multiples)", () => {
+  const payload = snapshot({
+    buffers: [
+      { buffer: "b1", item: "plate", quantity: 3 },
+      { buffer: "b1", item: "bolt", quantity: 1 },
+      { buffer: "b2", item: "plate", quantity: 7 },
+    ],
+  });
+  const stacks = getStacksOverTime([snapshotEvent(0, 1, payload)]);
+
+  it("splits one panel per buffer|item series", () => {
+    const panels = buildStackPanels(stacks);
+    expect(panels.map((panel) => panel.key).sort()).toEqual([
+      "b1|bolt",
+      "b1|plate",
+      "b2|plate",
+    ]);
+    const plate = panels.find((panel) => panel.key === "b1|plate");
+    expect(plate).toMatchObject({ buffer: "b1", item: "plate", maxLevel: 3 });
+    expect(plate?.points).toEqual([{ day: 1, level: 3 }]);
+  });
+
+  it("attaches capacity when the capacities map has an exact entry", () => {
+    const panels = buildStackPanels(
+      stacks,
+      new Map([
+        ["b1|plate", 20],
+        ["b2|plate", 50],
+      ]),
+    );
+    expect(panels.find((panel) => panel.key === "b1|plate")?.capacity).toBe(20);
+    expect(panels.find((panel) => panel.key === "b2|plate")?.capacity).toBe(50);
+    expect(panels.find((panel) => panel.key === "b1|bolt")?.capacity).toBeUndefined();
+    // Panel scale includes the capacity line.
+    expect(panels.find((panel) => panel.key === "b1|plate")?.maxLevel).toBe(20);
+  });
+
+  it("falls back to item matching for compiled buffer ids", () => {
+    // Snapshot buffer "Cutter/buffer" vs editor map key "Cutter|plate".
+    const compiled = getStacksOverTime([
+      snapshotEvent(
+        0,
+        1,
+        snapshot({
+          buffers: [{ buffer: "Cutter/buffer", item: "plate", quantity: 2 }],
+        }),
+      ),
+    ]);
+    const panels = buildStackPanels(compiled, new Map([["Cutter|plate", 12]]));
+    expect(panels).toHaveLength(1);
+    expect(panels[0].capacity).toBe(12);
+  });
+
+  it("leaves capacity absent when no map entry matches", () => {
+    const panels = buildStackPanels(stacks, new Map([["other|screw", 9]]));
+    expect(panels.every((panel) => panel.capacity === undefined)).toBe(true);
+    expect(buildStackPanels(stacks).every((panel) => panel.capacity === undefined)).toBe(
+      true,
+    );
+  });
+});
+
+describe("getDayTicks", () => {
+  it("yields 6-12 ticks for a 365-day horizon, endpoints included", () => {
+    const ticks = getDayTicks(0, 365);
+    expect(ticks.length).toBeGreaterThanOrEqual(6);
+    expect(ticks.length).toBeLessThanOrEqual(12);
+    expect(ticks[0]).toBe(0);
+    expect(ticks[ticks.length - 1]).toBe(365);
+    // Intermediate ticks exist (not min/max only) and are ascending.
+    expect(ticks.length).toBeGreaterThan(2);
+    expect([...ticks]).toEqual([...ticks].sort((a, b) => a - b));
+  });
+
+  it("handles short spans and a single day", () => {
+    expect(getDayTicks(4, 4)).toEqual([4]);
+    const short = getDayTicks(0, 3);
+    expect(short[0]).toBe(0);
+    expect(short[short.length - 1]).toBe(3);
+    expect(getDayTicks(10, 2)).toEqual([]);
+  });
+});
+
+describe("STATUS_PRESENTATION", () => {
+  it("gives every snapshot status a glyph and a label (never color-alone)", () => {
+    const snapshotStatuses = ["idle", "busy", "down", "off_shift"] as const;
+    for (const status of snapshotStatuses) {
+      const presentation = STATUS_PRESENTATION[status];
+      expect(presentation.glyph.length).toBeGreaterThan(0);
+      expect(presentation.label.length).toBeGreaterThan(0);
+    }
+    // Distinct labels so text alone distinguishes every snapshot status.
+    const labels = snapshotStatuses.map((status) => STATUS_PRESENTATION[status].label);
+    expect(new Set(labels).size).toBe(snapshotStatuses.length);
+    expect(STATUS_PRESENTATION.warning.label).toBeTruthy();
+    expect(STATUS_PRESENTATION.error.label).toBeTruthy();
+    expect(STATUS_PRESENTATION.completed.label).toBeTruthy();
   });
 });

@@ -1,14 +1,24 @@
 @import "tailwindcss";
+@import "@orbit/simulation-ui/tokens.css";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 @source "../../../packages/simulation-ui/src";
 
+/*
+ * Remaining dark-override layer (U2): kept ONLY for surfaces not yet
+ * migrated to @orbit/simulation-ui design tokens — the editor's own
+ * dialogs/settings chrome (factory-simulation-editor.tsx), part-editor,
+ * connection-inspector, simulation-mode-control, and apps/web page
+ * chrome still use Tailwind neutral/indigo classes, so their remap rules
+ * stay until those files migrate. Migrated surfaces (simulation frame,
+ * grid, run bar + stacks dialog, block inspector, stacks chart) reference
+ * tokens.css variables directly and need none of this. Rules whose
+ * classes no longer occur anywhere (emerald text/bg, red-900 text,
+ * standalone indigo-50 bg) and the color-scheme rules (now owned by
+ * tokens.css under [data-theme="dark"]) were deleted in U2.
+ */
 @layer utilities {
-  [data-theme="dark"] {
-    color-scheme: dark;
-  }
-
   [data-theme="dark"] .bg-white,
   [data-theme="dark"] .bg-white\/95 {
     background-color: #171717;
@@ -27,21 +37,13 @@
   }
 
   [data-theme="dark"] .bg-red-50,
-  [data-theme="dark"] .bg-emerald-50,
-  [data-theme="dark"] .bg-amber-50,
-  [data-theme="dark"] .bg-indigo-50 {
+  [data-theme="dark"] .bg-amber-50 {
     background-color: #262626;
   }
 
   [data-theme="dark"] .text-red-700,
-  [data-theme="dark"] .text-red-800,
-  [data-theme="dark"] .text-red-900 {
+  [data-theme="dark"] .text-red-800 {
     color: #fca5a5;
-  }
-
-  [data-theme="dark"] .text-emerald-800,
-  [data-theme="dark"] .text-emerald-900 {
-    color: #6ee7b7;
   }
 
   [data-theme="dark"] .text-amber-800 {
@@ -92,14 +94,9 @@
   [data-theme="dark"] .hover\:text-neutral-900:hover {
     color: #fafafa;
   }
-
-  [data-theme="dark"] input,
-  [data-theme="dark"] select,
-  [data-theme="dark"] textarea {
-    color-scheme: dark;
-  }
 }
 
+/* Demo shell outside the frame's data-theme subtree: kept as-is. */
 body:has([data-theme="dark"]) {
   background-color: #0a0a0a;
 }

@@ -19,7 +19,7 @@ export function SimulationFrame({
       data-sim-state={state}
       data-theme={darkMode ? "dark" : "light"}
       aria-busy={ariaBusy}
-      className="relative h-full min-h-[640px] w-full min-w-[920px] overflow-hidden rounded-2xl border border-neutral-200 bg-neutral-50 shadow-sm"
+      className="relative h-full min-h-[640px] w-full min-w-[920px] overflow-hidden rounded-2xl border border-[var(--sim-panel-border)] bg-[var(--sim-app-bg)] text-[var(--sim-text-primary)] shadow-sm"
     >
       {children}
     </div>

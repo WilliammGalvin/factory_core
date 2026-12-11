@@ -213,6 +213,143 @@ export function getStacksOverTime(
   return series;
 }
 
+/** One small-multiples panel: a single `${buffer}|${item}` stack series. */
+export interface StackPanel {
+  key: string;
+  buffer: string;
+  item: string;
+  points: StackPoint[];
+  /** Buffer capacity for this panel, when known (see {@link resolveStackCapacity}). */
+  capacity?: number;
+  /** Max of `points[].level` and `capacity` (so a capacity line fits its panel). */
+  maxLevel: number;
+}
+
+/**
+ * Resolve the capacity for a stack series from a capacities map keyed by
+ * `${buffer}|${item}`. Snapshot buffer names are block names or compiled
+ * buffer ids (e.g. `"Cutter/buffer"`), which rarely equal the map keys the
+ * editor builds from block ids/names, so after an exact-key miss we fall
+ * back to item-only matching: any key whose item part (after the last `|`)
+ * equals this series' item. When several buffers share an item, the
+ * largest matching capacity wins (documented approximation: the line then
+ * sits at or above every candidate buffer's capacity rather than picking
+ * an arbitrary one). Returns `undefined` when nothing matches.
+ */
+export function resolveStackCapacity(
+  key: string,
+  item: string,
+  capacities?: ReadonlyMap<string, number>,
+): number | undefined {
+  if (!capacities) {
+    return undefined;
+  }
+  const exact = capacities.get(key);
+  if (exact !== undefined) {
+    return exact;
+  }
+  let best: number | undefined;
+  for (const [candidateKey, capacity] of capacities) {
+    const candidateItem = candidateKey.slice(candidateKey.lastIndexOf("|") + 1);
+    if (candidateItem === item && (best === undefined || capacity > best)) {
+      best = capacity;
+    }
+  }
+  return best;
+}
+
+/**
+ * Split stacks-over-time into one panel per `buffer|item` series (small
+ * multiples), attaching a capacity per panel when `capacities` resolves
+ * one (see {@link resolveStackCapacity}).
+ */
+export function buildStackPanels(
+  stacks: StacksOverTime,
+  capacities?: ReadonlyMap<string, number>,
+): StackPanel[] {
+  const panels: StackPanel[] = [];
+  for (const [key, points] of stacks) {
+    const separator = key.lastIndexOf("|");
+    const buffer = separator >= 0 ? key.slice(0, separator) : key;
+    const item = separator >= 0 ? key.slice(separator + 1) : key;
+    const capacity = resolveStackCapacity(key, item, capacities);
+    let maxLevel = capacity ?? 0;
+    for (const point of points) {
+      maxLevel = Math.max(maxLevel, point.level);
+    }
+    panels.push({ key, buffer, item, points, capacity, maxLevel });
+  }
+  return panels;
+}
+
+/**
+ * Day-axis ticks for a shared horizon axis: endpoints plus intermediate
+ * ticks at a "nice" step (1/2/5 × 10^n days) chosen for ~8 intervals, so a
+ * 365-day horizon yields 6–12 ticks instead of min/max only. Ticks are
+ * ascending integers within `[minDay, maxDay]`.
+ */
+export function getDayTicks(minDay: number, maxDay: number): number[] {
+  if (!Number.isFinite(minDay) || !Number.isFinite(maxDay) || maxDay < minDay) {
+    return [];
+  }
+  const start = Math.round(minDay);
+  const end = Math.round(maxDay);
+  if (end <= start) {
+    return [start];
+  }
+  const rawStep = (end - start) / 8;
+  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+  const normalized = rawStep / magnitude;
+  const nice =
+    normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10;
+  const step = Math.max(1, Math.round(nice * magnitude));
+  const ticks: number[] = [start];
+  for (
+    let tick = Math.ceil(start / step) * step;
+    tick < end;
+    tick += step
+  ) {
+    if (tick > start) {
+      ticks.push(tick);
+    }
+  }
+  ticks.push(end);
+  return ticks;
+}
+
+/**
+ * Status presentation shared by grid faces and inspector detail so state
+ * is never conveyed by color alone: every status has a text glyph plus a
+ * label (used as visible text and in aria-labels). Keys cover the four
+ * snapshot statuses plus the legacy-event machine states the grid derives
+ * (`completed`) and the generic `warning`/`error` severities.
+ */
+export type StatusPresentationKey =
+  | DaySnapshotStatus
+  | "completed"
+  | "warning"
+  | "error";
+
+export interface StatusPresentation {
+  /** Short text glyph rendered aria-hidden next to the label. */
+  glyph: string;
+  /** Human-readable status label (visible text / aria-label text). */
+  label: string;
+}
+
+export const STATUS_PRESENTATION: Record<
+  StatusPresentationKey,
+  StatusPresentation
+> = {
+  idle: { glyph: "○", label: "Idle" },
+  busy: { glyph: "●", label: "Busy" },
+  down: { glyph: "✕", label: "Down" },
+  off_shift: { glyph: "◐", label: "Off shift" },
+  completed: { glyph: "✓", label: "Completed" },
+  warning: { glyph: "!", label: "Warning" },
+  error: { glyph: "✕", label: "Error" },
+};
+
 function blockLabel(block: SnapshotBlockRef): string | undefined {
   return block.name ?? block.config?.name;
 }

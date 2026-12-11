@@ -11,10 +11,12 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
-    }
+    },
+    "./tokens.css": "./tokens.css"
   },
   "files": [
-    "dist"
+    "dist",
+    "tokens.css"
   ],
   "scripts": {
     "build": "tsup",

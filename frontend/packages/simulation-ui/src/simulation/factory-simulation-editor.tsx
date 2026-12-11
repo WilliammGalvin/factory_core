@@ -238,6 +238,23 @@ export function FactorySimulationEditor({
     inspectedBlock && playbackSnapshot
       ? deriveDailyStateForBlock(playbackSnapshot, inspectedBlock)
       : null;
+  // Buffer capacities for the stacks chart capacity lines, keyed by
+  // `${buffer}|${item}` from model buffer parts. Both block id and block
+  // name are registered because snapshot buffer names are block names or
+  // compiled ids ("<block>/buffer") — sim-view's resolver additionally
+  // falls back to item-only matching.
+  const bufferCapacities = (() => {
+    const capacities = new Map<string, number>();
+    for (const block of model.blocks) {
+      for (const part of block.config.parts) {
+        if (part.type === "buffer") {
+          capacities.set(`${block.id}|${part.item}`, part.capacity);
+          capacities.set(`${block.config.name}|${part.item}`, part.capacity);
+        }
+      }
+    }
+    return capacities;
+  })();
 
   const wireFromBlock = inspectedWire
     ? model.blocks.find((block) => block.id === inspectedWire.from)
@@ -983,6 +1000,7 @@ export function FactorySimulationEditor({
           <SimulationRunBar
             playback={playback}
             source={runSource}
+            capacities={bufferCapacities}
             onPlaybackToggle={() =>
               setPlayback((current) =>
                 current

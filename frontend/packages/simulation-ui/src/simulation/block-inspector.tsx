@@ -19,7 +19,11 @@ import type {
   SimulationBlock,
   SimulationBlockConfig,
 } from "@orbit/sim-view";
-import { createFactoryPart, isScheduleValid } from "@orbit/sim-view";
+import {
+  STATUS_PRESENTATION,
+  createFactoryPart,
+  isScheduleValid,
+} from "@orbit/sim-view";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 
 export interface InspectedConnection {
@@ -113,6 +117,20 @@ export function BlockInspector({
     setNewPeriodDays(7);
   }, [block?.id]);
 
+  const resourceStatus = dailyState?.resource?.status;
+  const resourcePresentation = resourceStatus
+    ? STATUS_PRESENTATION[resourceStatus]
+    : null;
+  const resourceStatusColor = !resourceStatus
+    ? undefined
+    : resourceStatus === "busy"
+      ? "var(--sim-status-busy)"
+      : resourceStatus === "down"
+        ? "var(--sim-status-down)"
+        : resourceStatus === "off_shift"
+          ? "var(--sim-status-off-shift)"
+          : "var(--sim-status-idle)";
+
   const calendarError =
     calendar && block && !isScheduleValid({ orders: [], calendars: [calendar] }, [block.id])
       ? "Working days are invalid: period must be at least 1 and each window must satisfy 0 <= start day < end day <= period days. Saving and running are blocked until fixed in Settings."
@@ -147,18 +165,18 @@ export function BlockInspector({
   return (
     <aside
       aria-label="Inspector"
-      className="flex h-full max-h-[600px] w-72 shrink-0 flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-lg"
+      className="flex h-full max-h-[600px] w-72 shrink-0 flex-col overflow-hidden rounded-xl border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] shadow-lg"
     >
-      <header className="flex shrink-0 items-start justify-between border-b border-neutral-100 px-4 py-3">
+      <header className="flex shrink-0 items-start justify-between border-b border-[var(--sim-panel-border-soft)] px-4 py-3">
         <div className="flex min-w-0 items-center gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-neutral-100 text-neutral-700">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--sim-surface-hover)] text-[var(--sim-text-secondary)]">
             <Box aria-hidden="true" size={18} />
           </div>
           <div className="min-w-0">
-            <h2 className="truncate text-sm font-semibold text-neutral-900">
+            <h2 className="truncate text-sm font-semibold text-[var(--sim-text-primary)]">
               {block?.config.name ?? "Inspector"}
             </h2>
-            <p className="text-xs text-neutral-500">
+            <p className="text-xs text-[var(--sim-text-muted)]">
               {blockNumber === null
                 ? totalBlocks === 0
                   ? "Empty grid"
@@ -172,7 +190,7 @@ export function BlockInspector({
             type="button"
             onClick={onClose}
             aria-label="Close block inspector"
-            className="rounded-md p-1 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900"
+            className="rounded-md p-1 text-[var(--sim-text-muted)] hover:bg-[var(--sim-surface-hover)] hover:text-[var(--sim-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-text-primary)]"
           >
             <X aria-hidden="true" size={16} />
           </button>
@@ -185,31 +203,31 @@ export function BlockInspector({
             <section aria-labelledby="block-statistics-heading" className="p-4">
               <h3
                 id="block-statistics-heading"
-                className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-neutral-500"
+                className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-[var(--sim-text-muted)]"
               >
                 <Activity aria-hidden="true" size={14} />
                 Statistics
               </h3>
               <dl className="grid grid-cols-2 gap-2">
-                <div className="min-w-0 rounded-lg bg-neutral-50 p-3">
-                  <dt className="truncate text-xs text-neutral-500">
+                <div className="min-w-0 rounded-lg bg-[var(--sim-surface-bg)] p-3">
+                  <dt className="truncate text-xs text-[var(--sim-text-muted)]">
                     Position
                   </dt>
-                  <dd className="mt-1 truncate font-mono text-sm text-neutral-900">
+                  <dd className="mt-1 truncate font-mono text-sm text-[var(--sim-text-primary)]">
                     {block.column + 1}, {block.row + 1}
                   </dd>
                 </div>
-                <div className="min-w-0 rounded-lg bg-neutral-50 p-3">
-                  <dt className="truncate text-xs text-neutral-500">Blocks</dt>
-                  <dd className="mt-1 truncate font-mono text-sm text-neutral-900">
+                <div className="min-w-0 rounded-lg bg-[var(--sim-surface-bg)] p-3">
+                  <dt className="truncate text-xs text-[var(--sim-text-muted)]">Blocks</dt>
+                  <dd className="mt-1 truncate font-mono text-sm text-[var(--sim-text-primary)]">
                     {totalBlocks}
                   </dd>
                 </div>
-                <div className="col-span-2 flex min-w-0 items-center justify-between gap-2 rounded-lg bg-neutral-50 px-3 py-2.5">
-                  <dt className="truncate text-xs text-neutral-500">
+                <div className="col-span-2 flex min-w-0 items-center justify-between gap-2 rounded-lg bg-[var(--sim-surface-bg)] px-3 py-2.5">
+                  <dt className="truncate text-xs text-[var(--sim-text-muted)]">
                     Connections
                   </dt>
-                  <dd className="font-mono text-sm text-neutral-900">
+                  <dd className="font-mono text-sm text-[var(--sim-text-primary)]">
                     {connectedConnections.length}
                   </dd>
                 </div>
@@ -220,9 +238,9 @@ export function BlockInspector({
                   dailyState.jobs.length > 0) && (
                   <div
                     aria-label="Daily state"
-                    className="mt-3 rounded-lg bg-neutral-50 p-3"
+                    className="mt-3 rounded-lg bg-[var(--sim-surface-bg)] p-3"
                   >
-                    <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-neutral-500">
+                    <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--sim-text-muted)]">
                       Day state
                     </h4>
                     <dl className="space-y-2 text-xs">
@@ -238,10 +256,10 @@ export function BlockInspector({
                             key={`${buffer.buffer}|${buffer.item}`}
                             className="flex items-center justify-between gap-2"
                           >
-                            <dt className="min-w-0 truncate text-neutral-500">
+                            <dt className="min-w-0 truncate text-[var(--sim-text-muted)]">
                               {buffer.buffer}: {buffer.item}
                             </dt>
-                            <dd className="shrink-0 font-mono text-sm text-neutral-900">
+                            <dd className="shrink-0 font-mono text-sm text-[var(--sim-text-primary)]">
                               {buffer.quantity}
                               {bufferPart
                                 ? ` / ${bufferPart.capacity}`
@@ -252,20 +270,29 @@ export function BlockInspector({
                       })}
                       {dailyState.resource && (
                         <div className="flex items-center justify-between gap-2">
-                          <dt className="truncate text-neutral-500">
+                          <dt className="truncate text-[var(--sim-text-muted)]">
                             Resource status
                           </dt>
-                          <dd className="shrink-0 font-mono text-sm capitalize text-neutral-900">
-                            {dailyState.resource.status.replace(/_/g, " ")}
+                          <dd
+                            aria-label={`Resource status: ${resourcePresentation?.label ?? dailyState.resource.status.replace(/_/g, " ")}`}
+                            className="flex shrink-0 items-center gap-1 font-mono text-sm text-[var(--sim-text-primary)]"
+                          >
+                            <span
+                              aria-hidden="true"
+                              style={{ color: resourceStatusColor }}
+                            >
+                              {resourcePresentation?.glyph}
+                            </span>
+                            <span>{resourcePresentation?.label}</span>
                           </dd>
                         </div>
                       )}
                       {(dailyState.resource || dailyState.jobs.length > 0) && (
                         <div className="flex items-center justify-between gap-2">
-                          <dt className="truncate text-neutral-500">
+                          <dt className="truncate text-[var(--sim-text-muted)]">
                             Current job
                           </dt>
-                          <dd className="min-w-0 truncate font-mono text-sm text-neutral-900">
+                          <dd className="min-w-0 truncate font-mono text-sm text-[var(--sim-text-primary)]">
                             {dailyState.currentJob ??
                               (dailyState.jobs.length > 0
                                 ? dailyState.jobs
@@ -286,7 +313,7 @@ export function BlockInspector({
                   {connectedConnections.map((connection) => (
                     <li
                       key={connection.wireId}
-                      className="min-w-0 rounded-lg border border-neutral-100 px-3 py-2"
+                      className="min-w-0 rounded-lg border border-[var(--sim-panel-border-soft)] px-3 py-2"
                     >
                       <button
                         type="button"
@@ -294,7 +321,7 @@ export function BlockInspector({
                         onClick={() =>
                           onSelectBlock(connection.connectedBlockId)
                         }
-                        className="block w-full min-w-0 truncate text-left font-medium text-neutral-800 hover:text-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                        className="block w-full min-w-0 truncate text-left font-medium text-[var(--sim-text-secondary)] hover:text-[var(--sim-accent-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-accent)]"
                       >
                         {connection.connectedBlockName}
                       </button>
@@ -302,7 +329,7 @@ export function BlockInspector({
                         type="button"
                         title={`${connection.fromName} → ${connection.toName}`}
                         onClick={() => onSelectWire(connection.wireId)}
-                        className="mt-0.5 block w-full min-w-0 truncate text-left text-neutral-500 underline decoration-neutral-300 underline-offset-2 hover:text-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                        className="mt-0.5 block w-full min-w-0 truncate text-left text-[var(--sim-text-muted)] underline decoration-[var(--sim-panel-border-strong)] underline-offset-2 hover:text-[var(--sim-accent-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-accent)]"
                       >
                         {connection.fromName} → {connection.toName}
                       </button>
@@ -315,16 +342,16 @@ export function BlockInspector({
             {editable && (
             <section
               aria-labelledby="block-configuration-heading"
-              className="border-t border-neutral-100 p-4"
+              className="border-t border-[var(--sim-panel-border-soft)] p-4"
             >
               <h3
                 id="block-configuration-heading"
-                className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-neutral-500"
+                className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-[var(--sim-text-muted)]"
               >
                 <Settings2 aria-hidden="true" size={14} />
                 Configuration
               </h3>
-              <label className="mb-3 block text-xs font-medium text-neutral-700">
+              <label className="mb-3 block text-xs font-medium text-[var(--sim-text-secondary)]">
                 Machine type
                 <select
                   aria-label="Machine type"
@@ -336,7 +363,7 @@ export function BlockInspector({
                       changeBlockType(value);
                     }
                   }}
-                  className="mt-1.5 block h-9 w-full rounded-md border border-neutral-200 bg-white px-2.5 text-sm text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-neutral-50 disabled:text-neutral-500"
+                  className="mt-1.5 block h-9 w-full rounded-md border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-2.5 text-sm text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
                 >
                   <option value="custom">Custom / multi-part</option>
                   <option value="source">Source — produces materials</option>
@@ -349,17 +376,17 @@ export function BlockInspector({
                   </option>
                 </select>
               </label>
-              <label className="mb-3 block text-xs font-medium text-neutral-700">
+              <label className="mb-3 block text-xs font-medium text-[var(--sim-text-secondary)]">
                 Name
                 <input
                   type="text"
                   value={block.config.name}
                   disabled={!editable}
                   onChange={(event) => onChange?.({ name: event.target.value })}
-                  className="mt-1.5 block h-9 w-full rounded-md border border-neutral-200 px-2.5 text-sm font-normal text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-neutral-50 disabled:text-neutral-500"
+                  className="mt-1.5 block h-9 w-full rounded-md border border-[var(--sim-panel-border)] px-2.5 text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
                 />
               </label>
-              <label className="mb-4 block text-xs font-medium text-neutral-700">
+              <label className="mb-4 block text-xs font-medium text-[var(--sim-text-secondary)]">
                 Capacity (units/day)
                 <input
                   type="number"
@@ -372,10 +399,10 @@ export function BlockInspector({
                       onChange?.({ capacityPerMinute: value });
                     }
                   }}
-                  className="mt-1.5 block h-9 w-full rounded-md border border-neutral-200 px-2.5 text-sm font-normal text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-neutral-50 disabled:text-neutral-500"
+                  className="mt-1.5 block h-9 w-full rounded-md border border-[var(--sim-panel-border)] px-2.5 text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
                 />
               </label>
-              <label className="flex cursor-pointer items-center justify-between gap-3 text-sm text-neutral-700">
+              <label className="flex cursor-pointer items-center justify-between gap-3 text-sm text-[var(--sim-text-secondary)]">
                 <span>Enabled</span>
                 <input
                   type="checkbox"
@@ -384,18 +411,18 @@ export function BlockInspector({
                   onChange={(event) =>
                     onChange?.({ enabled: event.target.checked })
                   }
-                  className="h-4 w-4 accent-indigo-600 disabled:cursor-not-allowed"
+                  className="h-4 w-4 accent-[var(--sim-accent)] disabled:cursor-not-allowed"
                 />
               </label>
-              <div className="mt-4 border-t border-neutral-100 pt-3">
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">
+              <div className="mt-4 border-t border-[var(--sim-panel-border-soft)] pt-3">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-[var(--sim-text-muted)]">
                   Working days
                 </h4>
-                <p className="mt-1 text-xs text-neutral-500">
+                <p className="mt-1 text-xs text-[var(--sim-text-muted)]">
                   Calendar windows within each period when this block runs.
                   No calendar means it runs every day.
                 </p>
-                <label className="mt-3 block text-xs font-medium text-neutral-700">
+                <label className="mt-3 block text-xs font-medium text-[var(--sim-text-secondary)]">
                   Period days
                   <input
                     aria-label="Calendar period days"
@@ -415,7 +442,7 @@ export function BlockInspector({
                         setNewPeriodDays(value);
                       }
                     }}
-                    className="mt-1.5 block h-9 w-full rounded-md border border-neutral-200 px-2.5 text-sm font-normal text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-neutral-50 disabled:text-neutral-500"
+                    className="mt-1.5 block h-9 w-full rounded-md border border-[var(--sim-panel-border)] px-2.5 text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
                   />
                 </label>
                 {(calendar?.windows ?? []).map((window, index) => (
@@ -423,7 +450,7 @@ export function BlockInspector({
                     key={index}
                     className="mt-2 grid grid-cols-[1fr_1fr_auto] items-end gap-2"
                   >
-                    <label className="block text-xs font-medium text-neutral-700">
+                    <label className="block text-xs font-medium text-[var(--sim-text-secondary)]">
                       Start day
                       <input
                         aria-label={`Window ${index + 1} start day`}
@@ -437,10 +464,10 @@ export function BlockInspector({
                             startDay: Number(event.target.value),
                           })
                         }
-                        className="mt-1 block h-8 w-full rounded-md border border-neutral-200 px-2 text-sm font-normal text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-neutral-50 disabled:text-neutral-500"
+                        className="mt-1 block h-8 w-full rounded-md border border-[var(--sim-panel-border)] px-2 text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
                       />
                     </label>
-                    <label className="block text-xs font-medium text-neutral-700">
+                    <label className="block text-xs font-medium text-[var(--sim-text-secondary)]">
                       End day
                       <input
                         aria-label={`Window ${index + 1} end day`}
@@ -454,7 +481,7 @@ export function BlockInspector({
                             endDay: Number(event.target.value),
                           })
                         }
-                        className="mt-1 block h-8 w-full rounded-md border border-neutral-200 px-2 text-sm font-normal text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-neutral-50 disabled:text-neutral-500"
+                        className="mt-1 block h-8 w-full rounded-md border border-[var(--sim-panel-border)] px-2 text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
                       />
                     </label>
                     <button
@@ -468,7 +495,7 @@ export function BlockInspector({
                           ),
                         )
                       }
-                      className="h-8 rounded-md px-2 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                      className="h-8 rounded-md px-2 text-xs font-medium text-[var(--sim-status-error-text)] hover:bg-[var(--sim-status-error-bg)] disabled:opacity-50"
                     >
                       Remove
                     </button>
@@ -484,7 +511,7 @@ export function BlockInspector({
                         { startDay: 0, endDay: 1 },
                       ])
                     }
-                    className="rounded-md border border-neutral-200 bg-white px-2 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-50"
+                    className="rounded-md border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-2 py-1.5 text-xs font-medium text-[var(--sim-text-secondary)] hover:bg-[var(--sim-surface-hover)] disabled:opacity-50"
                   >
                     Add window
                   </button>
@@ -493,14 +520,14 @@ export function BlockInspector({
                       type="button"
                       disabled={!editable}
                       onClick={() => onCalendarChange?.(null)}
-                      className="rounded-md px-2 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                      className="rounded-md px-2 py-1.5 text-xs font-medium text-[var(--sim-status-error-text)] hover:bg-[var(--sim-status-error-bg)] disabled:opacity-50"
                     >
                       Clear calendar
                     </button>
                   )}
                 </div>
                 {calendarError && (
-                  <p role="alert" className="mt-2 text-xs text-red-700">
+                  <p role="alert" className="mt-2 text-xs text-[var(--sim-status-error-text)]">
                     {calendarError}
                   </p>
                 )}
@@ -509,7 +536,7 @@ export function BlockInspector({
             )}
           </div>
           {editable && (
-            <footer className="mt-auto flex min-h-14 shrink-0 items-center justify-end gap-2 border-t border-neutral-100 px-4 py-2">
+            <footer className="mt-auto flex min-h-14 shrink-0 items-center justify-end gap-2 border-t border-[var(--sim-panel-border-soft)] px-4 py-2">
               {!(editable && confirmDelete) && (
                 <>
                   <Tooltip>
@@ -518,7 +545,7 @@ export function BlockInspector({
                         type="button"
                         aria-label="Copy block"
                         onClick={onCopy}
-                        className="flex h-9 w-9 items-center justify-center rounded-lg border border-transparent text-neutral-500 transition-colors hover:border-neutral-200 hover:bg-neutral-50 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                        className="flex h-9 w-9 items-center justify-center rounded-lg border border-transparent text-[var(--sim-text-muted)] transition-colors hover:border-[var(--sim-panel-border)] hover:bg-[var(--sim-surface-hover)] hover:text-[var(--sim-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-accent)]"
                       >
                         <Copy aria-hidden="true" size={16} />
                       </button>
@@ -534,7 +561,7 @@ export function BlockInspector({
                           type="button"
                           aria-label="Save block configuration"
                           onClick={onSaveTemplate}
-                          className="flex h-9 w-9 items-center justify-center rounded-lg border border-transparent text-neutral-500 transition-colors hover:border-neutral-200 hover:bg-neutral-50 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                          className="flex h-9 w-9 items-center justify-center rounded-lg border border-transparent text-[var(--sim-text-muted)] transition-colors hover:border-[var(--sim-panel-border)] hover:bg-[var(--sim-surface-hover)] hover:text-[var(--sim-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-accent)]"
                         >
                           <BookmarkPlus aria-hidden="true" size={16} />
                         </button>
@@ -552,21 +579,21 @@ export function BlockInspector({
                   aria-label="Confirm block deletion"
                   className="flex w-full items-center justify-between gap-2"
                 >
-                  <p className="text-xs leading-relaxed text-neutral-500">
+                  <p className="text-xs leading-relaxed text-[var(--sim-text-muted)]">
                     Delete block and its wires?
                   </p>
                   <div className="flex shrink-0 gap-1">
                     <button
                       type="button"
                       onClick={() => setConfirmDelete(false)}
-                      className="rounded-md px-2.5 py-1.5 text-xs font-medium text-neutral-600 hover:bg-neutral-100"
+                      className="rounded-md px-2.5 py-1.5 text-xs font-medium text-[var(--sim-text-secondary)] hover:bg-[var(--sim-surface-hover)]"
                     >
                       Cancel
                     </button>
                     <button
                       type="button"
                       onClick={onDelete}
-                      className="rounded-md bg-red-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-red-700"
+                      className="rounded-md bg-[var(--sim-status-error)] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--sim-status-error-text)]"
                     >
                       Delete
                     </button>
@@ -581,10 +608,10 @@ export function BlockInspector({
                         aria-label={moveMode ? "Cancel move" : "Move block"}
                         aria-pressed={moveMode}
                         onClick={() => onMoveModeChange(!moveMode)}
-                        className={`flex h-9 w-9 items-center justify-center rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+                        className={`flex h-9 w-9 items-center justify-center rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-accent)] ${
                           moveMode
-                            ? "border-indigo-200 bg-indigo-50 text-indigo-700"
-                            : "border-transparent text-neutral-500 hover:border-neutral-200 hover:bg-neutral-50 hover:text-neutral-900"
+                            ? "border-[var(--sim-accent)] bg-[var(--sim-accent-soft)] text-[var(--sim-accent-text)]"
+                            : "border-transparent text-[var(--sim-text-muted)] hover:border-[var(--sim-panel-border)] hover:bg-[var(--sim-surface-hover)] hover:text-[var(--sim-text-primary)]"
                         }`}
                       >
                         <Move aria-hidden="true" size={16} />
@@ -602,7 +629,7 @@ export function BlockInspector({
                         type="button"
                         aria-label="Delete block"
                         onClick={() => setConfirmDelete(true)}
-                        className="flex h-9 w-9 items-center justify-center rounded-lg border border-transparent text-neutral-500 transition-colors hover:border-red-100 hover:bg-red-50 hover:text-red-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600"
+                        className="flex h-9 w-9 items-center justify-center rounded-lg border border-transparent text-[var(--sim-text-muted)] transition-colors hover:border-[var(--sim-status-error)] hover:bg-[var(--sim-status-error-bg)] hover:text-[var(--sim-status-error)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-status-error)]"
                       >
                         <Trash2 aria-hidden="true" size={16} />
                       </button>
@@ -616,13 +643,13 @@ export function BlockInspector({
         </>
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
-          <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-neutral-100 text-neutral-500">
+          <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-[var(--sim-surface-hover)] text-[var(--sim-text-muted)]">
             <Box aria-hidden="true" size={18} />
           </div>
-          <p className="text-sm font-medium text-neutral-700">
+          <p className="text-sm font-medium text-[var(--sim-text-secondary)]">
             Select an item to inspect
           </p>
-          <p className="mt-1 text-xs leading-relaxed text-neutral-500">
+          <p className="mt-1 text-xs leading-relaxed text-[var(--sim-text-muted)]">
             Click a block or wire to inspect it.
           </p>
         </div>

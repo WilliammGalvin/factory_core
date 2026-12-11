@@ -8,6 +8,7 @@ import {
 } from "react";
 import {
   BLOCK_TYPE_COLORS,
+  STATUS_PRESENTATION,
   buildDayIndex,
   createGrid,
   deriveDayGridState,
@@ -20,6 +21,7 @@ import {
   type GridPoint,
   type SimulationEvent,
   type SimulationModel,
+  type StatusPresentationKey,
 } from "@orbit/sim-view";
 import { Info, Maximize, Minimize, Trash2, X } from "lucide-react";
 import {
@@ -649,7 +651,7 @@ export function SimulationGrid({
       onPointerMove={handlePointerMove}
       onPointerUp={finishPan}
       onPointerCancel={finishPan}
-      className={`relative h-full touch-none overflow-hidden rounded-lg border border-neutral-300 bg-white ${
+      className={`relative h-full touch-none overflow-hidden rounded-lg border border-[var(--sim-panel-border-strong)] bg-[var(--sim-panel-bg)] ${
         expandToFill
           ? "w-full max-w-none aspect-auto"
           : "w-auto max-w-[calc(100%-304px)] shrink-0 aspect-[4/3] max-h-[600px]"
@@ -678,7 +680,7 @@ export function SimulationGrid({
           className="absolute left-[400px] top-[300px] -translate-x-1/2 -translate-y-1/2"
         >
           <g
-            stroke="#64748B"
+            style={{ stroke: "var(--sim-chart-grid)" }}
             strokeWidth={1}
             strokeOpacity={0.14}
             shapeRendering="crispEdges"
@@ -693,7 +695,7 @@ export function SimulationGrid({
             width={GRID.extent}
             height={GRID.extent}
             fill="none"
-            stroke="#334155"
+            style={{ stroke: "var(--sim-panel-border-strong)" }}
             strokeWidth={8}
           />
           {model.wires.map((wire) => {
@@ -783,20 +785,70 @@ export function SimulationGrid({
           snapshotGridState?.buffersByBlock.get(block.id) ?? [];
         const snapshotJobs =
           snapshotGridState?.jobsByBlock.get(block.id) ?? [];
-        const stateColor = {
-          idle: "bg-white text-neutral-800",
-          working: "bg-amber-300 text-amber-950",
-          completed: "bg-emerald-100 text-emerald-900",
-          failed: "bg-red-100 text-red-900",
-          offline: "bg-neutral-200 text-neutral-500",
-        }[machineState];
+        // Status is never color-alone: the shared presentation map gives
+        // every state a glyph (badge on the face) plus a label (tooltip,
+        // and the existing machineState text in aria-label). Idle keeps
+        // the block-type role colors; other states use status tokens.
+        const statusKey: StatusPresentationKey =
+          machineState === "working"
+            ? "busy"
+            : machineState === "failed"
+              ? "down"
+              : machineState === "offline"
+                ? "off_shift"
+                : machineState === "completed"
+                  ? "completed"
+                  : "idle";
+        const presentation = STATUS_PRESENTATION[statusKey];
+        const statusFace: Record<
+          StatusPresentationKey,
+          { backgroundColor: string; color: string }
+        > = {
+          idle: {
+            backgroundColor: roleColor.background,
+            color: roleColor.foreground,
+          },
+          busy: {
+            backgroundColor: "var(--sim-status-busy-bg)",
+            color: "var(--sim-status-busy-text)",
+          },
+          down: {
+            backgroundColor: "var(--sim-status-down-bg)",
+            color: "var(--sim-status-down-text)",
+          },
+          off_shift: {
+            backgroundColor: "var(--sim-status-off-shift-bg)",
+            color: "var(--sim-status-off-shift-text)",
+          },
+          completed: {
+            backgroundColor: "var(--sim-status-completed-bg)",
+            color: "var(--sim-status-completed-text)",
+          },
+          warning: {
+            backgroundColor: "var(--sim-status-warning-bg)",
+            color: "var(--sim-status-warning-text)",
+          },
+          error: {
+            backgroundColor: "var(--sim-status-error-bg)",
+            color: "var(--sim-status-error-text)",
+          },
+        };
+        const statusSolidVar: Record<StatusPresentationKey, string> = {
+          idle: "var(--sim-status-idle)",
+          busy: "var(--sim-status-busy)",
+          down: "var(--sim-status-down)",
+          off_shift: "var(--sim-status-off-shift)",
+          completed: "var(--sim-status-completed)",
+          warning: "var(--sim-status-warning)",
+          error: "var(--sim-status-error)",
+        };
 
         return (
           <Fragment key={block.id}>
             {isDragging && (
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute z-0 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border-2 border-dashed border-neutral-400"
+                className="pointer-events-none absolute z-0 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border-2 border-dashed border-[var(--sim-text-faint)]"
                 style={{
                   left: `${400 + originPoint.x}px`,
                   top: `${300 + originPoint.y}px`,
@@ -830,37 +882,34 @@ export function SimulationGrid({
                   left: `${400 + point.x}px`,
                   top: `${300 + point.y}px`,
                   borderColor: roleColor.border,
-                  backgroundColor:
-                    machineState === "idle"
-                      ? roleColor.background
-                      : undefined,
-                  color:
-                    machineState === "idle"
-                      ? roleColor.foreground
-                      : undefined,
+                  backgroundColor: statusFace[statusKey].backgroundColor,
+                  color: statusFace[statusKey].color,
                   boxShadow: selected
                     ? `0 0 0 3px ${roleColor.border}40`
                     : machineState === "working"
-                      ? "0 0 0 4px #fbbf2466, 0 0 22px #f59e0b"
+                      ? "0 0 0 4px var(--sim-status-busy-bg), 0 0 22px var(--sim-status-busy)"
                       : undefined,
                 }}
-                className={`pointer-events-auto absolute z-[1] flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border-2 text-[10px] font-semibold shadow-sm transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900 ${interactive ? "cursor-grab active:cursor-grabbing" : ""} ${dragPreview?.blockId === block.id ? "scale-125 opacity-80" : ""} ${stateColor}`}
+                className={`pointer-events-auto absolute z-[1] flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border-2 text-[10px] font-semibold shadow-sm transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-text-primary)] ${interactive ? "cursor-grab active:cursor-grabbing" : ""} ${dragPreview?.blockId === block.id ? "scale-125 opacity-80" : ""}`}
               >
                 {String(index + 1).padStart(2, "0")}
+                <span
+                  aria-hidden="true"
+                  data-status-glyph={statusKey}
+                  className="absolute -right-1.5 -top-1.5 flex h-3.5 w-3.5 items-center justify-center rounded-full text-[8px] leading-none text-white shadow-sm"
+                  style={{ backgroundColor: statusSolidVar[statusKey] }}
+                >
+                  {presentation.glyph}
+                </span>
               </button>
             </TooltipTrigger>
             <TooltipContent side="right">
               <p className="font-medium">{block.config.name}</p>
               <p className="text-neutral-300">
-                {machineState === "working"
-                  ? "Processing"
-                  : machineState === "completed"
-                    ? "Step complete"
-                    : machineState === "failed"
-                      ? "Needs repair"
-                      : machineState === "offline"
-                        ? "Off shift"
-                        : "Idle"}
+                <span aria-hidden="true">{presentation.glyph}</span>{" "}
+                {presentation.label}
+                {machineState === "working" ? " — processing" : ""}
+                {machineState === "failed" ? " — needs repair" : ""}
               </p>
               <p className="text-neutral-300">
                 Grid position {block.column + 1}, {block.row + 1}
@@ -894,7 +943,7 @@ export function SimulationGrid({
         <div
           aria-label={`Workpiece ${workpiece.job}${activeOrder ? ` for order ${activeOrder}` : ""}`}
           data-simulation-workpiece
-          className="pointer-events-none absolute z-20 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 animate-pulse items-center justify-center rounded-full border-2 border-white bg-indigo-600 text-[9px] font-bold text-white shadow-lg"
+          className="pointer-events-none absolute z-20 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 animate-pulse items-center justify-center rounded-full border-2 border-[var(--sim-panel-bg)] bg-[var(--sim-accent)] text-[9px] font-bold text-white shadow-lg"
           style={{
             left: `${400 + workpiecePosition.x}px`,
             top: `${300 + workpiecePosition.y}px`,
@@ -935,7 +984,7 @@ export function SimulationGrid({
                 : ""
             }`}
             data-simulation-job-marker
-            className="pointer-events-none absolute z-20 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-indigo-600 text-[9px] font-bold text-white shadow-lg"
+            className="pointer-events-none absolute z-20 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-[var(--sim-panel-bg)] bg-[var(--sim-accent)] text-[9px] font-bold text-white shadow-lg"
             style={{
               left: `${400 + point.x + offsetX}px`,
               top: `${300 + point.y + offsetY}px`,
@@ -943,7 +992,7 @@ export function SimulationGrid({
           >
             W
             {jobsAtBlock.length > 1 && (
-              <span className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full border border-white bg-amber-500 px-0.5 text-[9px] font-bold text-white">
+              <span className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full border border-[var(--sim-panel-bg)] bg-[var(--sim-status-warning)] px-0.5 text-[9px] font-bold text-white">
                 {jobsAtBlock.length}
               </span>
             )}
@@ -955,7 +1004,7 @@ export function SimulationGrid({
       <div
         onClick={(event) => event.stopPropagation()}
         onPointerDown={(event) => event.stopPropagation()}
-        className="absolute left-3 top-3 z-10 rounded-lg border border-neutral-200 bg-white/95 p-1 shadow-sm"
+        className="absolute left-3 top-3 z-10 rounded-lg border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] p-1 shadow-sm"
       >
         <Tooltip>
           <TooltipTrigger asChild>
@@ -963,7 +1012,7 @@ export function SimulationGrid({
               type="button"
               aria-label="Grid instructions"
               onClick={() => setShowInstructions(true)}
-              className="flex h-7 w-7 items-center justify-center rounded text-neutral-700 hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+              className="flex h-7 w-7 items-center justify-center rounded text-[var(--sim-text-secondary)] hover:bg-[var(--sim-surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-accent)]"
             >
               <Info aria-hidden="true" size={16} />
             </button>
@@ -984,9 +1033,9 @@ export function SimulationGrid({
         }}
         onClick={(event) => event.stopPropagation()}
         onPointerDown={(event) => event.stopPropagation()}
-        className="fixed inset-0 m-auto max-h-[min(80vh,36rem)] w-[min(32rem,calc(100%-2rem))] overflow-y-auto rounded-xl border border-neutral-200 bg-white p-0 text-neutral-900 shadow-2xl backdrop:bg-neutral-950/40"
+        className="fixed inset-0 m-auto max-h-[min(80vh,36rem)] w-[min(32rem,calc(100%-2rem))] overflow-y-auto rounded-xl border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] p-0 text-[var(--sim-text-primary)] shadow-2xl backdrop:bg-[var(--sim-overlay-bg)]"
       >
-        <div className="flex items-start justify-between gap-4 border-b border-neutral-100 px-5 py-4">
+        <div className="flex items-start justify-between gap-4 border-b border-[var(--sim-panel-border-soft)] px-5 py-4">
           <div>
             <h2
               id="grid-instructions-title"
@@ -994,7 +1043,7 @@ export function SimulationGrid({
             >
               Grid instructions
             </h2>
-            <p className="mt-1 text-sm text-neutral-500">
+            <p className="mt-1 text-sm text-[var(--sim-text-muted)]">
               Controls for editing and navigating the simulation.
             </p>
           </div>
@@ -1002,7 +1051,7 @@ export function SimulationGrid({
             type="button"
             aria-label="Close grid instructions"
             onClick={() => instructionsDialogRef.current?.close()}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--sim-text-muted)] hover:bg-[var(--sim-surface-hover)] hover:text-[var(--sim-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-accent)]"
           >
             <X aria-hidden="true" size={16} />
           </button>
@@ -1012,7 +1061,7 @@ export function SimulationGrid({
             <h3 id="grid-editing-title" className="font-medium">
               Editing blocks
             </h3>
-            <ul className="mt-2 space-y-1.5 text-neutral-600">
+            <ul className="mt-2 space-y-1.5 text-[var(--sim-text-secondary)]">
               <li>Left-click an empty cell to place a block.</li>
               <li>Left-click a block or wire to inspect it.</li>
               <li>Right-click a source block, then a destination block to connect them.</li>
@@ -1028,7 +1077,7 @@ export function SimulationGrid({
             <h3 id="grid-navigation-title" className="font-medium">
               Navigating the grid
             </h3>
-            <ul className="mt-2 space-y-1.5 text-neutral-600">
+            <ul className="mt-2 space-y-1.5 text-[var(--sim-text-secondary)]">
               <li>Scroll to zoom; use the buttons in the top-right to zoom or reset.</li>
               <li>Middle-drag or hold Space and left-drag to pan.</li>
             </ul>
@@ -1037,7 +1086,7 @@ export function SimulationGrid({
             <h3 id="grid-modes-title" className="font-medium">
               Simulation modes
             </h3>
-            <ul className="mt-2 space-y-1.5 text-neutral-600">
+            <ul className="mt-2 space-y-1.5 text-[var(--sim-text-secondary)]">
               <li>Edit mode enables placing, connecting, moving, and deleting blocks.</li>
               <li>View and Run modes disable editing actions.</li>
             </ul>
@@ -1047,7 +1096,7 @@ export function SimulationGrid({
       <div
         onClick={(event) => event.stopPropagation()}
         onPointerDown={(event) => event.stopPropagation()}
-        className={`absolute right-3 top-3 flex items-center gap-1 rounded-lg border border-neutral-200 bg-white/95 p-1 shadow-sm ${
+        className={`absolute right-3 top-3 flex items-center gap-1 rounded-lg border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] p-1 shadow-sm ${
           // The floating inspector overlays the grid's right edge in
           // fullscreen; keep the controls clickable above it.
           expandToFill ? "z-30" : "z-10"
@@ -1059,7 +1108,7 @@ export function SimulationGrid({
               type="button"
               aria-label="Zoom out"
               onClick={() => adjustZoom(-1)}
-              className="flex h-7 w-7 items-center justify-center rounded text-sm text-neutral-700 hover:bg-neutral-100"
+              className="flex h-7 w-7 items-center justify-center rounded text-sm text-[var(--sim-text-secondary)] hover:bg-[var(--sim-surface-hover)]"
             >
               −
             </button>
@@ -1072,7 +1121,7 @@ export function SimulationGrid({
               type="button"
               aria-label="Reset zoom"
               onClick={resetCamera}
-              className="min-w-12 rounded px-1 text-xs tabular-nums text-neutral-600 hover:bg-neutral-100"
+              className="min-w-12 rounded px-1 text-xs tabular-nums text-[var(--sim-text-secondary)] hover:bg-[var(--sim-surface-hover)]"
             >
               {Math.round(camera.zoom * 100)}%
             </button>
@@ -1087,7 +1136,7 @@ export function SimulationGrid({
               type="button"
               aria-label="Zoom in"
               onClick={() => adjustZoom(1)}
-              className="flex h-7 w-7 items-center justify-center rounded text-sm text-neutral-700 hover:bg-neutral-100"
+              className="flex h-7 w-7 items-center justify-center rounded text-sm text-[var(--sim-text-secondary)] hover:bg-[var(--sim-surface-hover)]"
             >
               +
             </button>
@@ -1098,7 +1147,7 @@ export function SimulationGrid({
       <div
         onClick={(event) => event.stopPropagation()}
         onPointerDown={(event) => event.stopPropagation()}
-        className={`absolute rounded-lg border border-neutral-200 bg-white/95 p-1 shadow-sm ${
+        className={`absolute rounded-lg border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] p-1 shadow-sm ${
           // In fullscreen the floating inspector covers the grid's right
           // edge, so park the toggle in the free top-left corner instead.
           expandToFill ? "left-3 top-3 z-30" : "bottom-3 right-3 z-10"
@@ -1112,7 +1161,7 @@ export function SimulationGrid({
                 expandToFill ? "Exit full screen grid" : "Enter full screen grid"
               }
               onClick={onToggleFullscreen}
-              className="flex h-7 w-7 items-center justify-center rounded text-neutral-700 hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+              className="flex h-7 w-7 items-center justify-center rounded text-[var(--sim-text-secondary)] hover:bg-[var(--sim-surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-accent)]"
             >
               {expandToFill ? (
                 <Minimize aria-hidden="true" size={16} />
@@ -1132,8 +1181,8 @@ export function SimulationGrid({
           aria-hidden="true"
           className={`pointer-events-none absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border-2 px-4 py-2 text-xs font-semibold shadow-lg transition-all ${
             dragOverTrash
-              ? "scale-110 border-red-600 bg-red-600 text-white"
-              : "border-dashed border-red-400 bg-white/95 text-red-700"
+              ? "scale-110 border-[var(--sim-status-error)] bg-[var(--sim-status-error)] text-white"
+              : "border-dashed border-[var(--sim-status-error)] bg-[var(--sim-panel-bg)] text-[var(--sim-status-error-text)]"
           }`}
         >
           <Trash2 aria-hidden="true" size={16} />
