@@ -1,11 +1,13 @@
 import { GRID_CELLS_PER_AXIS } from "./grid";
 import {
   isFactoryPartValid,
+  isScheduleValid,
   type BlockTemplate,
   type FactoryPart,
   type PartTemplate,
   type SimulationBlock,
   type SimulationModel,
+  type SimulationSchedule,
 } from "./simulation-model";
 
 export interface EditorStorage {
@@ -117,8 +119,16 @@ export function parseEditorStorage(
       });
     }
 
+    let schedule: SimulationSchedule | undefined;
+    if (value.model.schedule !== undefined) {
+      if (!isScheduleValid(value.model.schedule, blockIds)) {
+        return undefined;
+      }
+      schedule = normalizeSchedule(value.model.schedule);
+    }
+
     return {
-      model: { blocks, wires },
+      model: schedule ? { blocks, wires, schedule } : { blocks, wires },
       templates,
       parts,
     };
@@ -291,6 +301,37 @@ function isValidWire(
     Number.isSafeInteger(value.delayTicks) &&
     value.delayTicks >= 1
   );
+}
+
+function normalizeSchedule(schedule: SimulationSchedule): SimulationSchedule {
+  return {
+    ...(schedule.horizonDays !== undefined
+      ? { horizonDays: schedule.horizonDays }
+      : {}),
+    ...(schedule.warmupDays !== undefined
+      ? { warmupDays: schedule.warmupDays }
+      : {}),
+    ...(schedule.seed !== undefined ? { seed: schedule.seed } : {}),
+    orders: (Array.isArray(schedule.orders) ? schedule.orders : []).map(
+      (order) => ({
+        id: order.id,
+        item: order.item,
+        quantity: order.quantity,
+        releaseDay: order.releaseDay,
+        ...(order.dueDay !== undefined ? { dueDay: order.dueDay } : {}),
+        ...(order.priority !== undefined ? { priority: order.priority } : {}),
+      }),
+    ),
+    calendars: (
+      Array.isArray(schedule.calendars) ? schedule.calendars : []
+    ).map((calendar) => ({
+      blockId: calendar.blockId,
+      periodDays: calendar.periodDays,
+      windows: (Array.isArray(calendar.windows) ? calendar.windows : []).map(
+        (window) => ({ startDay: window.startDay, endDay: window.endDay }),
+      ),
+    })),
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

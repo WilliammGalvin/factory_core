@@ -133,6 +133,179 @@ export function isFactoryPartValid(value: unknown): value is FactoryPart {
   }
 }
 
+const DEFAULT_HORIZON_DAYS = 365;
+
+/**
+ * Validates an optional run scenario against the same bounds the Go API
+ * and CLI enforce (KTD9): every top-level field is optional and absent
+ * fields take defaults (horizonDays 365, warmupDays 0, seed 1), so
+ * warmupDays and order releaseDays are checked against the effective
+ * horizon. Unknown keys at any level are rejected. When `blockIds` is
+ * given, every calendar blockId must reference a known block.
+ */
+export function isScheduleValid(
+  value: unknown,
+  blockIds?: ReadonlySet<string> | readonly string[],
+): value is SimulationSchedule {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const schedule = value as Record<string, unknown>;
+  const hasOnlyKeys = (record: Record<string, unknown>, keys: string[]) =>
+    Object.keys(record).every((key) => keys.includes(key));
+  const safeInteger = (field: unknown): field is number =>
+    typeof field === "number" && Number.isSafeInteger(field);
+  const nonEmptyString = (field: unknown) =>
+    typeof field === "string" && field.trim().length > 0;
+
+  if (
+    !hasOnlyKeys(schedule, [
+      "horizonDays",
+      "warmupDays",
+      "seed",
+      "orders",
+      "calendars",
+    ])
+  ) {
+    return false;
+  }
+
+  let horizonDays = DEFAULT_HORIZON_DAYS;
+  const horizonRaw = schedule.horizonDays;
+  if (horizonRaw !== undefined) {
+    if (!safeInteger(horizonRaw) || horizonRaw < 1) {
+      return false;
+    }
+    horizonDays = horizonRaw;
+  }
+  let warmupDays = 0;
+  const warmupRaw = schedule.warmupDays;
+  if (warmupRaw !== undefined) {
+    if (!safeInteger(warmupRaw)) {
+      return false;
+    }
+    warmupDays = warmupRaw;
+  }
+  if (warmupDays < 0 || warmupDays >= horizonDays) {
+    return false;
+  }
+  const seedRaw = schedule.seed;
+  if (seedRaw !== undefined) {
+    if (!safeInteger(seedRaw) || seedRaw < 0) {
+      return false;
+    }
+  }
+
+  if (schedule.orders !== undefined) {
+    if (!Array.isArray(schedule.orders)) {
+      return false;
+    }
+    const orderIds = new Set<string>();
+    for (const rawOrder of schedule.orders) {
+      if (
+        typeof rawOrder !== "object" ||
+        rawOrder === null ||
+        Array.isArray(rawOrder)
+      ) {
+        return false;
+      }
+      const order = rawOrder as Record<string, unknown>;
+      const quantity = order.quantity;
+      const releaseDay = order.releaseDay;
+      const dueDay = order.dueDay;
+      const priority = order.priority;
+      if (
+        !hasOnlyKeys(order, [
+          "id",
+          "item",
+          "quantity",
+          "releaseDay",
+          "dueDay",
+          "priority",
+        ]) ||
+        !nonEmptyString(order.id) ||
+        orderIds.has(order.id as string) ||
+        !nonEmptyString(order.item) ||
+        !safeInteger(quantity) ||
+        quantity < 1 ||
+        !safeInteger(releaseDay) ||
+        releaseDay < 0 ||
+        releaseDay >= horizonDays ||
+        (dueDay !== undefined &&
+          (!safeInteger(dueDay) || dueDay < releaseDay)) ||
+        (priority !== undefined && !safeInteger(priority))
+      ) {
+        return false;
+      }
+      orderIds.add(order.id as string);
+    }
+  }
+
+  if (schedule.calendars !== undefined) {
+    if (!Array.isArray(schedule.calendars)) {
+      return false;
+    }
+    const knownBlockIds =
+      blockIds === undefined
+        ? undefined
+        : blockIds instanceof Set
+          ? blockIds
+          : new Set(blockIds);
+    const calendarBlockIds = new Set<string>();
+    for (const rawCalendar of schedule.calendars) {
+      if (
+        typeof rawCalendar !== "object" ||
+        rawCalendar === null ||
+        Array.isArray(rawCalendar)
+      ) {
+        return false;
+      }
+      const calendar = rawCalendar as Record<string, unknown>;
+      const periodDays = calendar.periodDays;
+      if (
+        !hasOnlyKeys(calendar, ["blockId", "periodDays", "windows"]) ||
+        calendar.blockId === undefined ||
+        periodDays === undefined ||
+        calendar.windows === undefined ||
+        !nonEmptyString(calendar.blockId) ||
+        (knownBlockIds !== undefined &&
+          !knownBlockIds.has(calendar.blockId as string)) ||
+        calendarBlockIds.has(calendar.blockId as string) ||
+        !safeInteger(periodDays) ||
+        periodDays < 1 ||
+        !Array.isArray(calendar.windows)
+      ) {
+        return false;
+      }
+      calendarBlockIds.add(calendar.blockId as string);
+      for (const rawWindow of calendar.windows) {
+        if (
+          typeof rawWindow !== "object" ||
+          rawWindow === null ||
+          Array.isArray(rawWindow)
+        ) {
+          return false;
+        }
+        const window = rawWindow as Record<string, unknown>;
+        const startDay = window.startDay;
+        const endDay = window.endDay;
+        if (
+          !hasOnlyKeys(window, ["startDay", "endDay"]) ||
+          !safeInteger(startDay) ||
+          !safeInteger(endDay) ||
+          startDay < 0 ||
+          startDay >= endDay ||
+          endDay > periodDays
+        ) {
+          return false;
+        }
+      }
+    }
+  }
+
+  return true;
+}
+
 export interface SimulationWire {
   id: string;
   from: string;
@@ -140,9 +313,38 @@ export interface SimulationWire {
   delayTicks: number;
 }
 
+export interface ScheduleOrder {
+  id: string;
+  item: string;
+  quantity: number;
+  releaseDay: number;
+  dueDay?: number;
+  priority?: number;
+}
+
+export interface ScheduleCalendarWindow {
+  startDay: number;
+  endDay: number;
+}
+
+export interface ScheduleCalendar {
+  blockId: string;
+  periodDays: number;
+  windows: ScheduleCalendarWindow[];
+}
+
+export interface SimulationSchedule {
+  horizonDays?: number;
+  warmupDays?: number;
+  seed?: number;
+  orders: ScheduleOrder[];
+  calendars: ScheduleCalendar[];
+}
+
 export interface SimulationModel {
   blocks: SimulationBlock[];
   wires: SimulationWire[];
+  schedule?: SimulationSchedule;
 }
 
 export type BlockTemplate = Pick<SimulationBlock, "config"> & {
@@ -373,6 +575,7 @@ export function deleteBlock(
   }
 
   return {
+    ...model,
     blocks: model.blocks.filter((block) => block.id !== blockId),
     wires: model.wires.filter(
       (wire) => wire.from !== blockId && wire.to !== blockId,
@@ -435,6 +638,7 @@ export function restoreBlock(
   }
 
   return {
+    ...model,
     blocks,
     wires: [...model.wires, ...wires],
   };

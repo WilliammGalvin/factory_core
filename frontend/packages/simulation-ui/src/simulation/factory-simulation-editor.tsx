@@ -8,6 +8,7 @@ import {
   createBlockConfigForType,
   createDemoSimulationModel,
   createPlaybackState,
+  createRunRequest,
   createSimulationModel,
   createSchematic,
   deriveDailyStateForBlock,
@@ -16,6 +17,7 @@ import {
   deleteBlock,
   deleteWire,
   getPlaybackStartTime,
+  isScheduleValid,
   parseSimulationRunResult,
   moveBlock,
   PLAYBACK_SPEEDS,
@@ -40,6 +42,9 @@ import {
   type SimulationWire,
   type GridPosition,
   type PartTemplate,
+  type ScheduleCalendar,
+  type ScheduleOrder,
+  type SimulationSchedule,
 } from "@orbit/sim-view";
 import {
   BlockInspector,
@@ -388,8 +393,89 @@ export function FactorySimulationEditor({
     setPartTemplates(nextParts);
   }
 
+  function scheduleErrorFor(current: typeof model): string | null {
+    if (current.schedule === undefined) {
+      return null;
+    }
+    return isScheduleValid(
+      current.schedule,
+      current.blocks.map((block) => block.id),
+    )
+      ? null
+      : "Simulation schedule is invalid: check horizon days, warmup days, seed, orders, and block calendars in Settings or the block inspector.";
+  }
+
+  function commitSchedule(schedule: SimulationSchedule) {
+    commitModel({ ...modelRef.current, schedule });
+  }
+
+  function updateSchedule(updates: Partial<SimulationSchedule>) {
+    const current: SimulationSchedule = modelRef.current.schedule ?? {
+      horizonDays: 365,
+      warmupDays: 0,
+      seed: 1,
+      orders: [],
+      calendars: [],
+    };
+    commitSchedule({ ...current, ...updates });
+  }
+
+  function handleCalendarChange(
+    blockId: string,
+    calendar: ScheduleCalendar | null,
+  ) {
+    const current: SimulationSchedule = modelRef.current.schedule ?? {
+      orders: [],
+      calendars: [],
+    };
+    const withoutBlock = current.calendars.filter(
+      (entry) => entry.blockId !== blockId,
+    );
+    commitSchedule({
+      ...current,
+      calendars: calendar ? [...withoutBlock, calendar] : withoutBlock,
+    });
+  }
+
+  function optionalScheduleNumber(raw: string): number | undefined {
+    return raw === "" ? undefined : Number(raw);
+  }
+
+  function updateScheduleOrder(index: number, patch: Partial<ScheduleOrder>) {
+    const orders = (modelRef.current.schedule?.orders ?? []).map(
+      (order, orderIndex) =>
+        orderIndex === index ? { ...order, ...patch } : order,
+    );
+    updateSchedule({ orders });
+  }
+
+  function addScheduleOrder() {
+    const orders = modelRef.current.schedule?.orders ?? [];
+    let suffix = orders.length + 1;
+    let id = `order-${suffix}`;
+    while (orders.some((order) => order.id === id)) {
+      suffix += 1;
+      id = `order-${suffix}`;
+    }
+    updateSchedule({
+      orders: [...orders, { id, item: "", quantity: 1, releaseDay: 0 }],
+    });
+  }
+
+  function removeScheduleOrder(index: number) {
+    const orders = (modelRef.current.schedule?.orders ?? []).filter(
+      (_order, orderIndex) => orderIndex !== index,
+    );
+    updateSchedule({ orders });
+  }
+
   async function saveDesign(): Promise<boolean> {
     if (saveRequestInFlight.current) {
+      return false;
+    }
+    const scheduleError = scheduleErrorFor(modelRef.current);
+    if (scheduleError) {
+      setSaveMessage(`Design was not saved: ${scheduleError}`);
       return false;
     }
     saveRequestInFlight.current = true;
@@ -1040,6 +1126,14 @@ export function FactorySimulationEditor({
       return;
     }
 
+    const scheduleError = scheduleErrorFor(modelRef.current);
+    if (scheduleError) {
+      setPlayback(null);
+      setRunSource(null);
+      setRunFeedback({ status: "error", message: scheduleError });
+      return;
+    }
+
     runRequestInFlight.current = true;
     setPlayback(null);
     setRunSource(null);
@@ -1047,13 +1141,15 @@ export function FactorySimulationEditor({
     setRunFeedback({ status: "submitting", message: "Submitting schematic…" });
 
     try {
-      const schematic = createSchematic(modelRef.current);
+      // Verify stays schematic-only; only the run body carries the
+      // optional scenario from the model schedule.
+      const runRequest = createRunRequest(modelRef.current);
       let verifyResponse: Response;
       try {
         verifyResponse = await fetch(verifyEndpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ schematic }),
+          body: JSON.stringify({ schematic: runRequest.schematic }),
         });
       } catch {
         throw new Error(
@@ -1106,7 +1202,7 @@ export function FactorySimulationEditor({
         response = await fetch(runEndpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ schematic }),
+          body: JSON.stringify(runRequest),
         });
       } catch {
         throw new Error(
@@ -1157,6 +1253,15 @@ export function FactorySimulationEditor({
       setLoadingMessage(null);
     }
   }
+
+  const scheduleDraft: SimulationSchedule = model.schedule ?? {
+    horizonDays: 365,
+    warmupDays: 0,
+    seed: 1,
+    orders: [],
+    calendars: [],
+  };
+  const scheduleSettingsError = scheduleErrorFor(model);
 
   return (
     <SimulationFrame
@@ -1251,6 +1356,19 @@ export function FactorySimulationEditor({
             }}
             onCopy={() => handleCopyBlock(inspectedBlock)}
             onSaveTemplate={handleSaveTemplate}
+            calendar={
+              inspectedBlock
+                ? (model.schedule?.calendars.find(
+                    (entry) => entry.blockId === inspectedBlock.id,
+                  ) ?? null)
+                : null
+            }
+            onCalendarChange={
+              inspectedBlock
+                ? (calendar) =>
+                    handleCalendarChange(inspectedBlock.id, calendar)
+                : undefined
+            }
           />
         )}
         </div>
@@ -1668,6 +1786,212 @@ export function FactorySimulationEditor({
               ))}
             </select>
           </label>
+          <section
+            aria-labelledby="simulation-schedule-title"
+            className="border-t border-neutral-100 pt-4"
+          >
+            <h3
+              id="simulation-schedule-title"
+              className="text-sm font-semibold text-neutral-900"
+            >
+              Simulation schedule
+            </h3>
+            <p className="mt-1 text-xs text-neutral-500">
+              Sent with simulation runs and saved with the design. Omitted
+              fields use defaults (horizon 365 days, warmup 0, seed 1).
+            </p>
+            <div className="mt-3 grid grid-cols-3 gap-2">
+              <label className="block text-xs font-medium text-neutral-700">
+                Horizon days
+                <input
+                  aria-label="Horizon days"
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={scheduleDraft.horizonDays ?? ""}
+                  onChange={(event) =>
+                    updateSchedule({
+                      horizonDays: Number(event.currentTarget.value),
+                    })
+                  }
+                  className="mt-1 block h-9 w-full rounded-md border border-neutral-200 px-2 text-sm font-normal text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                />
+              </label>
+              <label className="block text-xs font-medium text-neutral-700">
+                Warmup days
+                <input
+                  aria-label="Warmup days"
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={scheduleDraft.warmupDays ?? ""}
+                  onChange={(event) =>
+                    updateSchedule({
+                      warmupDays: Number(event.currentTarget.value),
+                    })
+                  }
+                  className="mt-1 block h-9 w-full rounded-md border border-neutral-200 px-2 text-sm font-normal text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                />
+              </label>
+              <label className="block text-xs font-medium text-neutral-700">
+                Seed
+                <input
+                  aria-label="Seed"
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={scheduleDraft.seed ?? ""}
+                  onChange={(event) =>
+                    updateSchedule({
+                      seed: Number(event.currentTarget.value),
+                    })
+                  }
+                  className="mt-1 block h-9 w-full rounded-md border border-neutral-200 px-2 text-sm font-normal text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                />
+              </label>
+            </div>
+            <div className="mt-3 flex items-center justify-between">
+              <h4 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">
+                Orders
+              </h4>
+              <button
+                type="button"
+                onClick={addScheduleOrder}
+                className="rounded-md border border-neutral-200 bg-white px-2 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+              >
+                Add order
+              </button>
+            </div>
+            {scheduleDraft.orders.length === 0 ? (
+              <p className="mt-2 text-xs text-neutral-500">
+                No orders. Runs use no order deadline requirements.
+              </p>
+            ) : (
+              <div className="mt-2 space-y-2">
+                {scheduleDraft.orders.map((order, index) => (
+                  <fieldset
+                    key={index}
+                    className="rounded-lg border border-neutral-200 p-2"
+                  >
+                    <legend className="px-1 text-xs font-medium text-neutral-600">
+                      Order {index + 1}
+                    </legend>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="block text-xs font-medium text-neutral-700">
+                        ID
+                        <input
+                          aria-label={`Order ${index + 1} ID`}
+                          type="text"
+                          value={order.id}
+                          onChange={(event) =>
+                            updateScheduleOrder(index, {
+                              id: event.currentTarget.value,
+                            })
+                          }
+                          className="mt-1 block h-8 w-full rounded-md border border-neutral-200 px-2 text-sm font-normal text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                        />
+                      </label>
+                      <label className="block text-xs font-medium text-neutral-700">
+                        Item
+                        <input
+                          aria-label={`Order ${index + 1} item`}
+                          type="text"
+                          value={order.item}
+                          onChange={(event) =>
+                            updateScheduleOrder(index, {
+                              item: event.currentTarget.value,
+                            })
+                          }
+                          className="mt-1 block h-8 w-full rounded-md border border-neutral-200 px-2 text-sm font-normal text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                        />
+                      </label>
+                      <label className="block text-xs font-medium text-neutral-700">
+                        Quantity
+                        <input
+                          aria-label={`Order ${index + 1} quantity`}
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={order.quantity}
+                          onChange={(event) =>
+                            updateScheduleOrder(index, {
+                              quantity: Number(event.currentTarget.value),
+                            })
+                          }
+                          className="mt-1 block h-8 w-full rounded-md border border-neutral-200 px-2 text-sm font-normal text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                        />
+                      </label>
+                      <label className="block text-xs font-medium text-neutral-700">
+                        Release day
+                        <input
+                          aria-label={`Order ${index + 1} release day`}
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={order.releaseDay}
+                          onChange={(event) =>
+                            updateScheduleOrder(index, {
+                              releaseDay: Number(event.currentTarget.value),
+                            })
+                          }
+                          className="mt-1 block h-8 w-full rounded-md border border-neutral-200 px-2 text-sm font-normal text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                        />
+                      </label>
+                      <label className="block text-xs font-medium text-neutral-700">
+                        Due day (optional)
+                        <input
+                          aria-label={`Order ${index + 1} due day`}
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={order.dueDay ?? ""}
+                          onChange={(event) =>
+                            updateScheduleOrder(index, {
+                              dueDay: optionalScheduleNumber(
+                                event.currentTarget.value,
+                              ),
+                            })
+                          }
+                          className="mt-1 block h-8 w-full rounded-md border border-neutral-200 px-2 text-sm font-normal text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                        />
+                      </label>
+                      <label className="block text-xs font-medium text-neutral-700">
+                        Priority (optional)
+                        <input
+                          aria-label={`Order ${index + 1} priority`}
+                          type="number"
+                          step="1"
+                          value={order.priority ?? ""}
+                          onChange={(event) =>
+                            updateScheduleOrder(index, {
+                              priority: optionalScheduleNumber(
+                                event.currentTarget.value,
+                              ),
+                            })
+                          }
+                          className="mt-1 block h-8 w-full rounded-md border border-neutral-200 px-2 text-sm font-normal text-neutral-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                        />
+                      </label>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={`Remove order ${index + 1}`}
+                      onClick={() => removeScheduleOrder(index)}
+                      className="mt-2 rounded-md px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+                    >
+                      Remove order
+                    </button>
+                  </fieldset>
+                ))}
+              </div>
+            )}
+            {scheduleSettingsError && (
+              <p role="alert" className="mt-3 text-xs text-red-700">
+                {scheduleSettingsError} Saving and running are blocked until
+                the schedule is valid.
+              </p>
+            )}
+          </section>
         </div>
         <footer className="flex justify-end border-t border-neutral-100 px-5 py-3">
           <button
