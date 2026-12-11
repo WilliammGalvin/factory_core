@@ -2,13 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  advancePlayback,
   BLOCK_TYPE_COLORS,
   connectBlocks,
   createBlockConfigForType,
   createDemoSimulationModel,
-  createPlaybackState,
-  createRunRequest,
   createSimulationModel,
   createSchematic,
   deriveDailyStateForBlock,
@@ -18,16 +15,13 @@ import {
   deleteWire,
   getPlaybackStartTime,
   isScheduleValid,
-  parseSimulationRunResult,
   moveBlock,
   PLAYBACK_SPEEDS,
   parseEditorStorage,
   parseSchematicModel,
   placeBlock,
-  restoreBlock,
   reverseWire,
   SimulationState,
-  serializeEditorStorage,
   seekPlayback,
   setPlaybackPlaying,
   setPlaybackSpeed,
@@ -37,15 +31,24 @@ import {
   type FactoryPart,
   type BlockTemplate,
   type SimulationBlock,
-  type SimulationPlaybackState,
-  type SimulationRunSource,
-  type SimulationWire,
+  type SimulationModel,
   type GridPosition,
   type PartTemplate,
   type ScheduleCalendar,
   type ScheduleOrder,
   type SimulationSchedule,
 } from "@orbit/sim-view";
+import { defaultFetchFn } from "./hooks/api-hint";
+import {
+  DEFAULT_STORAGE_KEY_PREFIX,
+  defaultStorage,
+  isPlaybackSpeed,
+  useEditorStorage,
+  type EditorStorageAdapter,
+} from "./hooks/use-editor-storage";
+import { usePlaybackTimer } from "./hooks/use-playback-timer";
+import { useRunFlow } from "./hooks/use-run-flow";
+import { useUndo } from "./hooks/use-undo";
 import {
   BlockInspector,
   type InspectedConnection,
@@ -56,7 +59,6 @@ import { SimulationRunBar } from "./simulation-run-bar";
 import { SimulationGrid } from "./simulation-grid";
 import { SimulationModeControl } from "./simulation-mode-control";
 import { NewPartDialog, PartEditor } from "./part-editor";
-import type { RunFeedback } from "./simulation-mode-control";
 import {
   FlaskConical,
   Download,
@@ -70,23 +72,7 @@ import {
   X,
 } from "lucide-react";
 
-const DEFAULT_STORAGE_KEY_PREFIX = "factory-core";
-
-export interface EditorStorageAdapter {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-}
-
-const defaultStorage: EditorStorageAdapter = {
-  getItem(key: string): string | null {
-    return window.localStorage.getItem(key);
-  },
-  setItem(key: string, value: string): void {
-    window.localStorage.setItem(key, value);
-  },
-};
-
-const defaultFetchFn: typeof fetch = (input, init) => fetch(input, init);
+export type { EditorStorageAdapter } from "./hooks/use-editor-storage";
 
 const PART_TYPE_LABELS: Record<FactoryPart["type"], string> = {
   source: "Source",
@@ -94,40 +80,6 @@ const PART_TYPE_LABELS: Record<FactoryPart["type"], string> = {
   buffer: "Buffer",
   sink: "Sink",
 };
-
-interface EditorSettings {
-  verifyDesignOnSave: boolean;
-  confirmBeforeLoadSample: boolean;
-  defaultPlaybackSpeed: number;
-  darkMode: boolean;
-}
-
-const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
-  verifyDesignOnSave: true,
-  confirmBeforeLoadSample: true,
-  defaultPlaybackSpeed: 1,
-  darkMode: false,
-};
-
-function isPlaybackSpeed(value: unknown): value is (typeof PLAYBACK_SPEEDS)[number] {
-  return PLAYBACK_SPEEDS.some((speed) => speed === value);
-}
-
-const API_STARTUP_HINT =
-  "open http://localhost:3000, ensure Go API on :8080 with FACTORY_ALLOWED_ORIGIN=http://localhost:3000.";
-
-function getApiBase(endpoint: string): string {
-  try {
-    return new URL(endpoint).origin;
-  } catch {
-    return "";
-  }
-}
-
-function getHealthUrl(endpoint: string): string | undefined {
-  const base = getApiBase(endpoint);
-  return base ? `${base}/healthz` : undefined;
-}
 
 function isBlockType(value: string): value is BlockType {
   return (
@@ -164,17 +116,6 @@ function findPastePosition(
   return closest;
 }
 
-type EditorUndoAction =
-  | { type: "remove"; blockId: string }
-  | {
-      type: "restore";
-      block: SimulationBlock;
-      index: number;
-      wires: SimulationWire[];
-    }
-  | { type: "remove-wire"; wireId: string }
-  | { type: "restore-wire"; wire: SimulationWire; index: number };
-
 export interface FactorySimulationEditorProps {
   runEndpoint?: string;
   verifyEndpoint?: string;
@@ -192,44 +133,84 @@ export function FactorySimulationEditor({
   fetchFn = defaultFetchFn,
   apiHint,
 }: FactorySimulationEditorProps) {
-  const editorStorageKey = `${storageKeyPrefix}.editor.v1`;
-  const editorSettingsKey = `${storageKeyPrefix}.settings.v1`;
-
-  function withApiHint(endpoint: string, detail: string): string {
-    return `${detail} (endpoint: ${endpoint}). ${apiHint ?? API_STARTUP_HINT}`;
-  }
   const [state, setState] = useState(SimulationState.Edit);
-  const [model, setModel] = useState(createSimulationModel);
-  const modelRef = useRef(model);
-  const [templates, setTemplates] = useState<BlockTemplate[]>([]);
-  const templatesRef = useRef(templates);
-  const [partTemplates, setPartTemplates] = useState<PartTemplate[]>([]);
-  const partTemplatesRef = useRef(partTemplates);
+  const [pendingSourceId, setPendingSourceId] = useState<string | null>(null);
+  const [movingBlockId, setMovingBlockId] = useState<string | null>(null);
+
+  function scheduleErrorFor(current: SimulationModel): string | null {
+    if (current.schedule === undefined) {
+      return null;
+    }
+    return isScheduleValid(
+      current.schedule,
+      current.blocks.map((block) => block.id),
+    )
+      ? null
+      : "Simulation schedule is invalid: check horizon days, warmup days, seed, orders, and block calendars in Settings or the block inspector.";
+  }
+
+  const {
+    model,
+    modelRef,
+    commitModel,
+    templates,
+    templatesRef,
+    commitTemplates,
+    partTemplates,
+    partTemplatesRef,
+    commitPartTemplates,
+    settings,
+    updateSettings,
+    loadingMessage,
+    setLoadingMessage,
+    saveMessage,
+    setSaveMessage,
+    saveDesign,
+  } = useEditorStorage({
+    storage,
+    storageKeyPrefix,
+    fetchFn,
+    verifyEndpoint,
+    apiHint,
+    scheduleErrorFor,
+  });
+  const {
+    playback,
+    setPlayback,
+    runSource,
+    setRunSource,
+    runFeedback,
+    setRunFeedback,
+    handleModeChange,
+  } = useRunFlow({
+    fetchFn,
+    runEndpoint,
+    verifyEndpoint,
+    apiHint,
+    modelRef,
+    settings,
+    scheduleErrorFor,
+    setState,
+    setPendingSourceId,
+    setMovingBlockId,
+    setLoadingMessage,
+    setSaveMessage,
+  });
+  usePlaybackTimer(playback, setPlayback);
+  const { pushUndo, clearUndo, undoLast } = useUndo();
+
   const [createdPart, setCreatedPart] = useState<PartTemplate | null>(null);
   const [paletteTab, setPaletteTab] = useState<"blocks" | "parts">("blocks");
   const [newPartDialogOpen, setNewPartDialogOpen] = useState(false);
   const newPartTargetBlockId = useRef<string | null>(null);
   const copiedBlock = useRef<SimulationBlock | null>(null);
-  const runRequestInFlight = useRef(false);
-  const saveRequestInFlight = useRef(false);
-  const [runFeedback, setRunFeedback] = useState<RunFeedback | null>(null);
-  const [loadingMessage, setLoadingMessage] = useState<string | null>(
-    "Loading saved design…",
-  );
-  const [settings, setSettings] = useState(DEFAULT_EDITOR_SETTINGS);
   const [sampleLoadPending, setSampleLoadPending] = useState(false);
-  const [playback, setPlayback] = useState<SimulationPlaybackState | null>(null);
-  const [runSource, setRunSource] = useState<SimulationRunSource | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
-  const undoStack = useRef<EditorUndoAction[]>([]);
-  const [pendingSourceId, setPendingSourceId] = useState<string | null>(null);
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
   const [hoveredBlockId, setHoveredBlockId] = useState<string | null>(null);
-  const [movingBlockId, setMovingBlockId] = useState<string | null>(null);
   const [placementTemplateId, setPlacementTemplateId] = useState<string | null>(
     null,
   );
-  const [saveMessage, setSaveMessage] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
   const [newTemplateName, setNewTemplateName] = useState("");
   const [newTemplateType, setNewTemplateType] = useState<BlockType>("assembler");
@@ -257,112 +238,6 @@ export function FactorySimulationEditor({
     inspectedBlock && playbackSnapshot
       ? deriveDailyStateForBlock(playbackSnapshot, inspectedBlock)
       : null;
-
-  // Mount-only load: uses the storage and key prefix from the first render.
-  useEffect(() => {
-    try {
-      const serialized = storage.getItem(editorStorageKey);
-      const saved = parseEditorStorage(serialized);
-      if (saved) {
-        modelRef.current = saved.model;
-        templatesRef.current = saved.templates;
-        partTemplatesRef.current = saved.parts;
-        setModel(saved.model);
-        setTemplates(saved.templates);
-        setPartTemplates(saved.parts);
-      } else {
-        const demo = createDemoSimulationModel();
-        modelRef.current = demo;
-        setModel(demo);
-        if (serialized) {
-          setSaveMessage("Saved design is invalid; loaded the sample line instead.");
-        }
-      }
-    } catch {
-      setSaveMessage("Could not load the saved design from browser storage.");
-    } finally {
-      try {
-        const serializedSettings = storage.getItem(editorSettingsKey);
-        if (serializedSettings) {
-          const parsed: unknown = JSON.parse(serializedSettings);
-          if (
-            typeof parsed === "object" &&
-            parsed !== null &&
-            "verifyDesignOnSave" in parsed &&
-            typeof parsed.verifyDesignOnSave === "boolean" &&
-            "confirmBeforeLoadSample" in parsed &&
-            typeof parsed.confirmBeforeLoadSample === "boolean" &&
-            "defaultPlaybackSpeed" in parsed &&
-            isPlaybackSpeed(parsed.defaultPlaybackSpeed) &&
-            (!("darkMode" in parsed) || typeof parsed.darkMode === "boolean")
-          ) {
-            setSettings({
-              verifyDesignOnSave: parsed.verifyDesignOnSave,
-              confirmBeforeLoadSample: parsed.confirmBeforeLoadSample,
-              defaultPlaybackSpeed: parsed.defaultPlaybackSpeed,
-              darkMode: "darkMode" in parsed ? parsed.darkMode === true : false,
-            });
-          } else {
-            setSaveMessage("Saved editor settings are invalid; using defaults.");
-          }
-        }
-      } catch {
-        setSaveMessage("Could not load editor settings from browser storage.");
-      }
-      setLoadingMessage(null);
-    }
-  }, []);
-
-  useEffect(() => {
-    const healthUrl = getHealthUrl(runEndpoint) ?? getHealthUrl(verifyEndpoint);
-    if (!healthUrl) {
-      return;
-    }
-    let cancelled = false;
-    void fetchFn(healthUrl)
-      .then((response) => {
-        if (!cancelled && !response.ok) {
-          setSaveMessage((previous) =>
-            previous
-              ? previous
-              : withApiHint(
-                  healthUrl,
-                  `Go API health check failed with status ${response.status}`,
-                ),
-          );
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setSaveMessage((previous) =>
-            previous
-              ? previous
-              : withApiHint(healthUrl, "Cannot reach the Go API"),
-          );
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [runEndpoint, verifyEndpoint, fetchFn, apiHint]);
-
-  useEffect(() => {
-    if (!playback?.isPlaying) {
-      return;
-    }
-
-    let previousFrame = performance.now();
-    const timer = window.setInterval(() => {
-      const currentFrame = performance.now();
-      const elapsedMilliseconds = currentFrame - previousFrame;
-      previousFrame = currentFrame;
-      setPlayback((current) =>
-        current ? advancePlayback(current, elapsedMilliseconds) : current,
-      );
-    }, 50);
-
-    return () => window.clearInterval(timer);
-  }, [playback?.isPlaying]);
 
   const wireFromBlock = inspectedWire
     ? model.blocks.find((block) => block.id === inspectedWire.from)
@@ -402,33 +277,6 @@ export function FactorySimulationEditor({
             connection !== undefined,
         )
     : [];
-
-  function commitModel(nextModel: typeof model) {
-    modelRef.current = nextModel;
-    setModel(nextModel);
-  }
-
-  function commitTemplates(nextTemplates: BlockTemplate[]) {
-    templatesRef.current = nextTemplates;
-    setTemplates(nextTemplates);
-  }
-
-  function commitPartTemplates(nextParts: PartTemplate[]) {
-    partTemplatesRef.current = nextParts;
-    setPartTemplates(nextParts);
-  }
-
-  function scheduleErrorFor(current: typeof model): string | null {
-    if (current.schedule === undefined) {
-      return null;
-    }
-    return isScheduleValid(
-      current.schedule,
-      current.blocks.map((block) => block.id),
-    )
-      ? null
-      : "Simulation schedule is invalid: check horizon days, warmup days, seed, orders, and block calendars in Settings or the block inspector.";
-  }
 
   function commitSchedule(schedule: SimulationSchedule) {
     commitModel({ ...modelRef.current, schedule });
@@ -494,89 +342,6 @@ export function FactorySimulationEditor({
     updateSchedule({ orders });
   }
 
-  async function saveDesign(): Promise<boolean> {
-    if (saveRequestInFlight.current) {
-      return false;
-    }
-    const scheduleError = scheduleErrorFor(modelRef.current);
-    if (scheduleError) {
-      setSaveMessage(`Design was not saved: ${scheduleError}`);
-      return false;
-    }
-    saveRequestInFlight.current = true;
-    try {
-      if (settings.verifyDesignOnSave) {
-        setLoadingMessage("Verifying design…");
-        let response: Response;
-        try {
-          response = await fetchFn(verifyEndpoint, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ schematic: createSchematic(modelRef.current) }),
-          });
-        } catch {
-          throw new Error(
-            withApiHint(
-              verifyEndpoint,
-              "Design verification failed: cannot reach the Go API",
-            ),
-          );
-        }
-        const result: unknown = await response.json().catch(() => undefined);
-        if (!response.ok) {
-          const errors =
-            typeof result === "object" &&
-            result !== null &&
-            "errors" in result &&
-            Array.isArray(result.errors)
-              ? result.errors.filter(
-                  (message): message is string => typeof message === "string",
-                )
-              : [];
-          const apiError =
-            typeof result === "object" &&
-            result !== null &&
-            "error" in result &&
-            typeof result.error === "string"
-              ? result.error
-              : undefined;
-          const detail =
-            errors.join(" ") ||
-            apiError ||
-            `Design verification failed with status ${response.status}.`;
-          if (response.status === 403 || response.status === 503) {
-            throw new Error(withApiHint(verifyEndpoint, detail));
-          }
-          throw new Error(detail);
-        }
-      }
-      storage.setItem(
-        editorStorageKey,
-        serializeEditorStorage({
-          model: modelRef.current,
-          templates: templatesRef.current,
-          parts: partTemplatesRef.current,
-        }),
-      );
-      setSaveMessage(
-        settings.verifyDesignOnSave
-          ? "Design verified and saved on this device."
-          : "Design saved on this device.",
-      );
-      return true;
-    } catch (error) {
-      setSaveMessage(
-        error instanceof Error
-          ? `Design was not saved: ${error.message}`
-          : "Design was not saved because an unexpected error occurred.",
-      );
-      return false;
-    } finally {
-      saveRequestInFlight.current = false;
-      setLoadingMessage(null);
-    }
-  }
-
   function handleExportSchematic() {
     const schematic = createSchematic(modelRef.current);
     const blob = new Blob([JSON.stringify(schematic, null, 2)], {
@@ -601,12 +366,9 @@ export function FactorySimulationEditor({
         typeof value === "string" ? value : JSON.stringify(value),
       );
       if (stored) {
-        modelRef.current = stored.model;
-        templatesRef.current = stored.templates;
-        partTemplatesRef.current = stored.parts;
-        setModel(stored.model);
-        setTemplates(stored.templates);
-        setPartTemplates(stored.parts);
+        commitModel(stored.model);
+        commitTemplates(stored.templates);
+        commitPartTemplates(stored.parts);
       } else {
         const imported = parseSchematicModel(value);
         if (!imported) {
@@ -614,7 +376,7 @@ export function FactorySimulationEditor({
         }
         commitModel(imported);
       }
-      undoStack.current = [];
+      clearUndo();
       setPlayback(null);
       setRunSource(null);
       setRunFeedback(null);
@@ -633,18 +395,6 @@ export function FactorySimulationEditor({
       if (importInputRef.current) {
         importInputRef.current.value = "";
       }
-    }
-  }
-
-  function updateSettings(nextSettings: EditorSettings) {
-    try {
-      storage.setItem(
-        editorSettingsKey,
-        JSON.stringify(nextSettings),
-      );
-      setSettings(nextSettings);
-    } catch {
-      setSaveMessage("Could not save editor settings to browser storage.");
     }
   }
 
@@ -709,7 +459,7 @@ export function FactorySimulationEditor({
           return;
         }
         const id = createBlockId(modelRef.current);
-        undoStack.current.push({ type: "remove", blockId: id });
+        pushUndo({ type: "remove", blockId: id });
         commitModel(
           placeBlock(modelRef.current, id, position, source.config),
         );
@@ -724,42 +474,13 @@ export function FactorySimulationEditor({
         !event.shiftKey &&
         event.key.toLowerCase() === "z"
       ) {
-        const action = undoStack.current[undoStack.current.length - 1];
-        if (!action) {
+        const outcome = undoLast(modelRef.current);
+        if (!outcome) {
           return;
         }
-
-        const current = modelRef.current;
-        let nextModel = current;
-        if (action.type === "remove") {
-          nextModel = deleteBlock(current, action.blockId);
-        } else if (action.type === "restore") {
-          nextModel = restoreBlock(
-            current,
-            action.block,
-            action.wires,
-            action.index,
-          );
-        } else if (action.type === "remove-wire") {
-          nextModel = deleteWire(current, action.wireId);
-        } else {
-          const wires = [...current.wires];
-          const existingIndex = wires.findIndex(
-            (wire) => wire.id === action.wire.id,
-          );
-          if (existingIndex >= 0) {
-            wires[existingIndex] = action.wire;
-          } else {
-            wires.splice(Math.min(action.index, wires.length), 0, action.wire);
-          }
-          nextModel = { ...current, wires };
-        }
-        if (nextModel === current) {
-          return;
-        }
+        const { action, nextModel } = outcome;
 
         event.preventDefault();
-        undoStack.current.pop();
         commitModel(nextModel);
         if (action.type === "remove" || action.type === "restore") {
           setSelectedBlockId(
@@ -805,7 +526,7 @@ export function FactorySimulationEditor({
       config,
     );
     if (nextModel !== modelRef.current) {
-      undoStack.current.push({ type: "remove", blockId: id });
+      pushUndo({ type: "remove", blockId: id });
       commitModel(nextModel);
       setSelectedBlockId(id);
       if (template || config) {
@@ -978,7 +699,7 @@ export function FactorySimulationEditor({
     if (nextModel === current) {
       return;
     }
-    undoStack.current.push({
+    pushUndo({
       type: "restore",
       block,
       index: current.blocks.indexOf(block),
@@ -1009,7 +730,7 @@ export function FactorySimulationEditor({
         blockId,
       );
       if (nextModel !== current) {
-        undoStack.current.push({ type: "remove-wire", wireId });
+        pushUndo({ type: "remove-wire", wireId });
         commitModel(nextModel);
       }
     }
@@ -1029,7 +750,7 @@ export function FactorySimulationEditor({
 
   function loadDemoFactory() {
     commitModel(createDemoSimulationModel());
-    undoStack.current = [];
+    clearUndo();
     setPlayback(null);
     setRunSource(null);
     setRunFeedback(null);
@@ -1052,7 +773,7 @@ export function FactorySimulationEditor({
 
   function clearGrid() {
     commitModel(createSimulationModel());
-    undoStack.current = [];
+    clearUndo();
     setPlayback(null);
     setRunSource(null);
     setRunFeedback(null);
@@ -1092,7 +813,7 @@ export function FactorySimulationEditor({
     const index = current.wires.findIndex((wire) => wire.id === inspectedWire.id);
     const nextModel = reverseWire(current, inspectedWire.id);
     if (nextModel !== current && index >= 0) {
-      undoStack.current.push({
+      pushUndo({
         type: "restore-wire",
         wire: current.wires[index],
         index,
@@ -1110,7 +831,7 @@ export function FactorySimulationEditor({
     const index = current.wires.findIndex((wire) => wire.id === inspectedWire.id);
     const nextModel = deleteWire(current, inspectedWire.id);
     if (nextModel !== current && index >= 0) {
-      undoStack.current.push({
+      pushUndo({
         type: "restore-wire",
         wire: current.wires[index],
         index,
@@ -1129,153 +850,12 @@ export function FactorySimulationEditor({
     const index = current.wires.findIndex((wire) => wire.id === inspectedWire.id);
     const nextModel = updateWireDelay(current, inspectedWire.id, delayTicks);
     if (nextModel !== current && index >= 0) {
-      undoStack.current.push({
+      pushUndo({
         type: "restore-wire",
         wire: current.wires[index],
         index,
       });
       commitModel(nextModel);
-    }
-  }
-
-  async function handleModeChange(nextState: SimulationState) {
-    setState(nextState);
-    setPendingSourceId(null);
-    setMovingBlockId(null);
-    if (nextState !== SimulationState.Running) {
-      setPlayback((current) =>
-        current ? setPlaybackPlaying(current, false) : current,
-      );
-    }
-    if (nextState !== SimulationState.Running || runRequestInFlight.current) {
-      return;
-    }
-
-    const scheduleError = scheduleErrorFor(modelRef.current);
-    if (scheduleError) {
-      setPlayback(null);
-      setRunSource(null);
-      setRunFeedback({ status: "error", message: scheduleError });
-      return;
-    }
-
-    runRequestInFlight.current = true;
-    setPlayback(null);
-    setRunSource(null);
-    setLoadingMessage("Running simulation…");
-    setRunFeedback({ status: "submitting", message: "Submitting schematic…" });
-
-    try {
-      // Verify stays schematic-only; only the run body carries the
-      // optional scenario from the model schedule.
-      const runRequest = createRunRequest(modelRef.current);
-      let verifyResponse: Response;
-      try {
-        verifyResponse = await fetchFn(verifyEndpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ schematic: runRequest.schematic }),
-        });
-      } catch {
-        throw new Error(
-          withApiHint(
-            verifyEndpoint,
-            "Design verification failed: cannot reach the Go API",
-          ),
-        );
-      }
-      if (!verifyResponse.ok) {
-        const verifyResult: unknown = await verifyResponse
-          .json()
-          .catch(() => undefined);
-        const verifyErrors =
-          typeof verifyResult === "object" &&
-          verifyResult !== null &&
-          "errors" in verifyResult &&
-          Array.isArray(verifyResult.errors)
-            ? verifyResult.errors.filter(
-                (message): message is string => typeof message === "string",
-              )
-            : [];
-        const verifyApiError =
-          typeof verifyResult === "object" &&
-          verifyResult !== null &&
-          "error" in verifyResult &&
-          typeof verifyResult.error === "string"
-            ? verifyResult.error
-            : undefined;
-        const detail =
-          verifyErrors.join(" ") ||
-          verifyApiError ||
-          `Design verification failed with status ${verifyResponse.status}.`;
-        // Stay in Running (like the network-error path below) so the
-        // feedback panel, which only renders in Running, shows these
-        // diagnostics instead of bouncing invisibly to Edit.
-        setRunSource(null);
-        setRunFeedback({
-          status: "error",
-          message:
-            verifyResponse.status === 403 || verifyResponse.status === 503
-              ? withApiHint(verifyEndpoint, detail)
-              : detail,
-        });
-        return;
-      }
-
-      let response: Response;
-      try {
-        response = await fetchFn(runEndpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(runRequest),
-        });
-      } catch {
-        throw new Error(
-          withApiHint(runEndpoint, "Run request failed: cannot reach the Go API"),
-        );
-      }
-
-      const result: unknown = await response.json().catch(() => undefined);
-      if (!response.ok) {
-        const message =
-          typeof result === "object" &&
-          result !== null &&
-          "error" in result &&
-          typeof result.error === "string"
-            ? result.error
-            : `Run request failed with status ${response.status}.`;
-        if (response.status === 403 || response.status === 503) {
-          throw new Error(withApiHint(runEndpoint, message));
-        }
-        throw new Error(message);
-      }
-
-      const runResult = parseSimulationRunResult(result);
-
-      setRunSource(runResult.source);
-      setRunFeedback({
-        status: "completed",
-        message:
-          runResult.source === "demo"
-            ? "Demo/sample events received."
-            : "Run response received.",
-      });
-      setPlayback(
-        setPlaybackSpeed(
-          createPlaybackState(runResult.events),
-          settings.defaultPlaybackSpeed,
-        ),
-      );
-    } catch (error) {
-      setRunSource(null);
-      setRunFeedback({
-        status: "error",
-        message:
-          error instanceof Error ? error.message : "Simulation run failed.",
-      });
-    } finally {
-      runRequestInFlight.current = false;
-      setLoadingMessage(null);
     }
   }
 

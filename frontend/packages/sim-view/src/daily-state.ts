@@ -12,6 +12,15 @@ import type {
  * function takes plain events (or a prebuilt index) and returns plain data,
  * so seeking is a pure lookup — {@link getSnapshotAtDay} for day 5 after
  * seeking 10 -> 5 returns exactly the day-5 snapshot.
+ *
+ * Memoization: {@link buildDayIndex} and {@link getStacksOverTime} results
+ * are cached by events-array identity in WeakMaps, so the grid, run bar,
+ * and editor share one index build per events array instead of rebuilding
+ * on every playback tick. Callers must treat events arrays (and the
+ * returned index/stacks) as immutable once derived from — playback arrays
+ * are created fresh per run and never mutated, and a new array identity
+ * rebuilds. The caches key only on identity (never on playback history),
+ * so seek purity is unchanged.
  */
 
 export interface DayIndex {
@@ -66,19 +75,42 @@ export interface BlockDailyState {
   jobs: DaySnapshotJob[];
 }
 
+const dayIndexByEvents = new WeakMap<readonly SimulationEvent[], DayIndex>();
+
+const stacksByIndex = new WeakMap<DayIndex, StacksOverTime>();
+
+let dayIndexBuildCount = 0;
+
+/**
+ * Diagnostic count of actual day-index builds (cache misses) since module
+ * load. Repeated derivations over the same events-array identity return
+ * the cached index without incrementing this counter; a different array
+ * identity rebuilds and increments it. Exported for memoization pin tests.
+ */
+export function getDayIndexBuildCount(): number {
+  return dayIndexBuildCount;
+}
+
 export function buildDayIndex(
   events: readonly SimulationEvent[],
 ): DayIndex {
+  const cached = dayIndexByEvents.get(events);
+  if (cached) {
+    return cached;
+  }
+  dayIndexBuildCount += 1;
   const byDay = new Map<number, DaySnapshotPayload>();
   for (const event of events) {
     if (event.type === "day_snapshot") {
       byDay.set(event.time, event.payload);
     }
   }
-  return {
+  const index: DayIndex = {
     days: [...byDay.keys()].sort((a, b) => a - b),
     byDay,
   };
+  dayIndexByEvents.set(events, index);
+  return index;
 }
 
 function asDayIndex(
@@ -147,6 +179,10 @@ export function getStacksOverTime(
   eventsOrIndex: readonly SimulationEvent[] | DayIndex,
 ): StacksOverTime {
   const index = asDayIndex(eventsOrIndex);
+  const cached = stacksByIndex.get(index);
+  if (cached) {
+    return cached;
+  }
   const series: StacksOverTime = new Map();
   for (const day of index.days) {
     const payload = index.byDay.get(day);
@@ -173,6 +209,7 @@ export function getStacksOverTime(
       configurable: true,
     });
   }
+  stacksByIndex.set(index, series);
   return series;
 }
 

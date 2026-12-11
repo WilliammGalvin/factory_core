@@ -371,10 +371,32 @@ export function advancePlayback(
   };
 }
 
+// Single-entry memo keyed on (events identity, eventIndex): repeated
+// renders at the same playback position reuse the slice instead of
+// copying the prefix array every render. Only the latest slice per events
+// array is retained, so seeking across many positions cannot accumulate
+// a prefix copy for every index. The defensive array copies in
+// parseSimulationRunResult/createPlaybackState above are intentionally
+// kept: they isolate results from caller-held arrays and give each run a
+// fresh events identity that anchors the caches in daily-state.ts.
+const playedEventsByEvents = new WeakMap<
+  SimulationEvent[],
+  { eventIndex: number; played: SimulationEvent[] }
+>();
+
 export function getPlayedEvents(
   state: SimulationPlaybackState,
 ): SimulationEvent[] {
-  return state.events.slice(0, state.eventIndex);
+  const cached = playedEventsByEvents.get(state.events);
+  if (cached && cached.eventIndex === state.eventIndex) {
+    return cached.played;
+  }
+  const played = state.events.slice(0, state.eventIndex);
+  playedEventsByEvents.set(state.events, {
+    eventIndex: state.eventIndex,
+    played,
+  });
+  return played;
 }
 
 function getEventIndex(
