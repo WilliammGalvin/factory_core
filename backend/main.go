@@ -71,6 +71,7 @@ type connection struct {
 
 type runResult struct {
 	Status string            `json:"status"`
+	Source string            `json:"source"`
 	Events []json.RawMessage `json:"events"`
 }
 
@@ -98,12 +99,7 @@ func main() {
 	}
 
 	api := &server{cliPath: cliPath, timeout: runTimeout}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})
-	mux.HandleFunc("POST /api/v1/runs", api.run)
-	mux.HandleFunc("POST /api/v1/verify", api.verify)
+	mux := newMux(api)
 
 	httpServer := &http.Server{
 		Addr:              address,
@@ -129,6 +125,20 @@ func main() {
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("HTTP server failed: %v", err)
 	}
+}
+
+// newMux registers the API routes. GET /healthz is liveness-only: it
+// returns 204 whenever the process is up, even when the simulator CLI is
+// not configured (runs/verify then return 503), so it must not be treated
+// as a readiness signal.
+func newMux(api *server) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /api/v1/runs", api.run)
+	mux.HandleFunc("POST /api/v1/verify", api.verify)
+	return mux
 }
 
 func corsMiddleware(allowedOrigin string, next http.Handler) http.Handler {
@@ -171,15 +181,17 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, simulatorError(err, stderr))
 		return
 	}
+	source := "simulator"
 	if len(events) == 0 {
 		events, err = generateDemoEvents(model)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "Unable to generate demo simulation events.")
 			return
 		}
+		source = "demo"
 	}
 
-	writeJSON(w, http.StatusOK, runResult{Status: "completed", Events: events})
+	writeJSON(w, http.StatusOK, runResult{Status: "completed", Source: source, Events: events})
 }
 
 func (s *server) verify(w http.ResponseWriter, r *http.Request) {

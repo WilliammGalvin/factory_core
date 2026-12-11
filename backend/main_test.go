@@ -193,12 +193,13 @@ printf '%s\n' '{"seq":0,"time":0,"type":"order_cancelled","payload":{"order":"o-
 	}
 	var result struct {
 		Status string            `json:"status"`
+		Source string            `json:"source"`
 		Events []json.RawMessage `json:"events"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if result.Status != "completed" || len(result.Events) != 1 {
+	if result.Status != "completed" || result.Source != "simulator" || len(result.Events) != 1 {
 		t.Fatalf("unexpected run result: %#v", result)
 	}
 }
@@ -282,13 +283,14 @@ func TestRunHandlerGeneratesDemoEventsWhenCLIEmitsNone(t *testing.T) {
 	}
 	var result struct {
 		Status string            `json:"status"`
+		Source string            `json:"source"`
 		Events []json.RawMessage `json:"events"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if result.Status != "completed" || len(result.Events) < 7 {
-		t.Fatalf("expected a completed demo run with a production cycle, got %d events", len(result.Events))
+	if result.Status != "completed" || result.Source != "demo" || len(result.Events) < 7 {
+		t.Fatalf("expected a completed demo run with a production cycle, got source=%q and %d events", result.Source, len(result.Events))
 	}
 	encoded := make([]byte, 0)
 	for _, event := range result.Events {
@@ -300,6 +302,28 @@ func TestRunHandlerGeneratesDemoEventsWhenCLIEmitsNone(t *testing.T) {
 	}
 	if !strings.Contains(response.Body.String(), `"resource":"Source"`) {
 		t.Fatalf("demo events should reference the submitted block: %s", response.Body.String())
+	}
+}
+
+func TestCLIUnsetHealthzIsLivenessOnlyAndRunVerifyReturn503(t *testing.T) {
+	api := &server{cliPath: "", timeout: time.Second}
+	handler := newMux(api)
+
+	health := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	healthResponse := httptest.NewRecorder()
+	handler.ServeHTTP(healthResponse, health)
+	if healthResponse.Code != http.StatusNoContent {
+		t.Fatalf("GET /healthz got status %d, want 204 (liveness only, even with CLI unset): %s", healthResponse.Code, healthResponse.Body.String())
+	}
+
+	for _, path := range []string{"/api/v1/runs", "/api/v1/verify"} {
+		request := httptest.NewRequest(http.MethodPost, path,
+			strings.NewReader(`{"schematic":`+validSchematicJSON+`}`))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusServiceUnavailable {
+			t.Fatalf("POST %s with CLI unset got status %d, want 503: %s", path, response.Code, response.Body.String())
+		}
 	}
 }
 

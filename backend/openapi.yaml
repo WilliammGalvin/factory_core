@@ -9,12 +9,28 @@ info:
     sends the compact schematic JSON through stdin. On success, the CLI writes
     one simulation event per line to stdout as NDJSON; diagnostics belong on
     stderr. If the CLI emits no events, the Go service returns a deterministic
-    sample production cycle for frontend playback.
+    sample production cycle for frontend playback and marks the run with
+    `source: demo`; events emitted by the CLI are marked `source: simulator`.
+    `GET /healthz` is a liveness probe only: it returns 204 while the process
+    is up and does not indicate that the simulator CLI is configured or that
+    runs/verification are ready.
     Configure `NEXT_PUBLIC_FACTORY_GO_API_URL` in the demo app and
     `FACTORY_ALLOWED_ORIGIN` and `FACTORY_SIMULATOR_CLI` in the Go service.
 servers:
   - url: /
 paths:
+  /healthz:
+    get:
+      operationId: healthCheck
+      summary: Liveness probe
+      description: |
+        Returns 204 while the Go process is up. This is a liveness-only
+        check: it does not verify that `FACTORY_SIMULATOR_CLI` is configured
+        or that the service is ready to run or verify schematics
+        (`POST /api/v1/runs` and `POST /api/v1/verify` return 503 in that case).
+      responses:
+        "204":
+          description: The process is alive. No readiness guarantee.
   /api/v1/runs:
     post:
       operationId: runSchematic
@@ -32,7 +48,13 @@ paths:
                   $ref: "#/components/schemas/Schematic"
       responses:
         "200":
-          description: The simulator CLI completed successfully and events are available for playback.
+          description: |
+            The run completed and events are available for playback. If the
+            simulator CLI emitted events, `source` is `simulator`. If the CLI
+            emitted no events, the Go service synthesizes deterministic
+            demo/sample events instead and `source` is `demo`; clients must
+            use `source` to distinguish demo playback from real simulator
+            output.
           content:
             application/json:
               schema:
@@ -273,14 +295,22 @@ components:
     RunResult:
       type: object
       additionalProperties: false
-      required: [status, events]
+      required: [status, source, events]
       properties:
         status:
           type: string
           const: completed
+        source:
+          type: string
+          enum: [simulator, demo]
+          description: |
+            Provenance of `events`: `simulator` when the events were emitted
+            by the simulator CLI, `demo` exactly when the Go service
+            synthesized demo/sample events because the CLI emitted none.
+            Demo events must never be presented as simulator output.
         events:
           type: array
-          description: Ordered simulation events from CLI stdout, or sample events if the CLI output is empty.
+          description: "Ordered simulation events from CLI stdout (`source: simulator`), or synthesized demo/sample events when the CLI output is empty (`source: demo`)."
           items:
             $ref: "#/components/schemas/SimulationEvent"
     SimulationEvent:

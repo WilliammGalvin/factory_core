@@ -34,6 +34,7 @@ import {
   type BlockTemplate,
   type SimulationBlock,
   type SimulationPlaybackState,
+  type SimulationRunSource,
   type SimulationWire,
   type GridPosition,
   type PartTemplate,
@@ -185,6 +186,7 @@ export function FactorySimulationEditor({
   const [settings, setSettings] = useState(DEFAULT_EDITOR_SETTINGS);
   const [sampleLoadPending, setSampleLoadPending] = useState(false);
   const [playback, setPlayback] = useState<SimulationPlaybackState | null>(null);
+  const [runSource, setRunSource] = useState<SimulationRunSource | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const undoStack = useRef<EditorUndoAction[]>([]);
   const [pendingSourceId, setPendingSourceId] = useState<string | null>(null);
@@ -493,6 +495,7 @@ export function FactorySimulationEditor({
       }
       undoStack.current = [];
       setPlayback(null);
+      setRunSource(null);
       setRunFeedback(null);
       setSelectedBlockId(null);
       setHoveredBlockId(null);
@@ -907,6 +910,7 @@ export function FactorySimulationEditor({
     commitModel(createDemoSimulationModel());
     undoStack.current = [];
     setPlayback(null);
+    setRunSource(null);
     setRunFeedback(null);
     setSelectedBlockId(null);
     setHoveredBlockId(null);
@@ -929,6 +933,7 @@ export function FactorySimulationEditor({
     commitModel(createSimulationModel());
     undoStack.current = [];
     setPlayback(null);
+    setRunSource(null);
     setRunFeedback(null);
     setSelectedBlockId(null);
     setHoveredBlockId(null);
@@ -1027,6 +1032,7 @@ export function FactorySimulationEditor({
 
     runRequestInFlight.current = true;
     setPlayback(null);
+    setRunSource(null);
     setLoadingMessage("Running simulation…");
     setRunFeedback({ status: "submitting", message: "Submitting schematic…" });
 
@@ -1071,7 +1077,10 @@ export function FactorySimulationEditor({
           verifyErrors.join(" ") ||
           verifyApiError ||
           `Design verification failed with status ${verifyResponse.status}.`;
-        setState(SimulationState.Edit);
+        // Stay in Running (like the network-error path below) so the
+        // feedback panel, which only renders in Running, shows these
+        // diagnostics instead of bouncing invisibly to Edit.
+        setRunSource(null);
         setRunFeedback({
           status: "error",
           message:
@@ -1112,9 +1121,13 @@ export function FactorySimulationEditor({
 
       const runResult = parseSimulationRunResult(result);
 
+      setRunSource(runResult.source);
       setRunFeedback({
         status: "completed",
-        message: "Run response received.",
+        message:
+          runResult.source === "demo"
+            ? "Demo/sample events received."
+            : "Run response received.",
       });
       setPlayback(
         setPlaybackSpeed(
@@ -1123,6 +1136,7 @@ export function FactorySimulationEditor({
         ),
       );
     } catch (error) {
+      setRunSource(null);
       setRunFeedback({
         status: "error",
         message:
@@ -1234,6 +1248,7 @@ export function FactorySimulationEditor({
         playback ? (
           <SimulationRunBar
             playback={playback}
+            source={runSource}
             onPlaybackToggle={() =>
               setPlayback((current) =>
                 current

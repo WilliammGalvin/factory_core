@@ -9,11 +9,13 @@ import {
   getPlaybackStartTime,
   PLAYBACK_SPEEDS,
   type SimulationPlaybackState,
+  type SimulationRunSource,
 } from "@orbit/sim-view";
 import { EVENT_TONE_CLASSES, formatEvent } from "./event-format";
 
 export interface SimulationRunBarProps {
   playback: SimulationPlaybackState;
+  source?: SimulationRunSource | null;
   onPlaybackToggle(): void;
   onPlaybackSeek(time: number): void;
   onPlaybackRestart(): void;
@@ -22,6 +24,7 @@ export interface SimulationRunBarProps {
 
 export function SimulationRunBar({
   playback,
+  source,
   onPlaybackToggle,
   onPlaybackSeek,
   onPlaybackRestart,
@@ -73,6 +76,14 @@ export function SimulationRunBar({
               <RotateCcw aria-hidden="true" size={14} />
               Restart
             </button>
+            {source === "demo" && (
+              <span
+                role="status"
+                className="shrink-0 rounded-full border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800"
+              >
+                Demo/sample events
+              </span>
+            )}
             <label className="ml-auto flex items-center gap-1.5">
               <span>Speed</span>
               <select
@@ -169,6 +180,11 @@ export function SimulationRunBar({
                     {playedEvents.length} of {playback.events.length} played ·
                     t={playback.currentTime.toFixed(1)}
                   </p>
+                  {source === "demo" && (
+                    <p className="mt-1 text-xs font-semibold text-amber-800">
+                      Demo/sample events — not simulator output.
+                    </p>
+                  )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <div
