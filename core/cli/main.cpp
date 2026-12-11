@@ -6,6 +6,7 @@
 #include "arguments.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -41,26 +42,37 @@
 //   such resource is rejected (exit 2).
 // - Run mode streams NDJSON to stdout (diagnostics/summaries stay on
 //   stderr): simulation day-by-day via run_until(day) + snap(), one
-//   day_snapshot line after each day's events. The simulation is built
-//   with keep_log=false and a streaming event_sink, so no log is retained
-//   in this process (drain_log() is empty by design under keep_log=false;
-//   the sink is the streaming drain). snapshot_interval=0 stops the
+//   day_snapshot line after each day's events, then exactly one trailing
+//   run_summary record (U8) after finish() computes KPIs. The simulation
+//   is built with keep_log=false and compute_kpis=true plus a streaming
+//   event_sink, so no log is retained in this process (drain_log() is
+//   empty by design under keep_log=false; the sink is the streaming
+//   drain, and KPIs come from the recorder accumulators). snapshot_interval=0 stops the
 //   driver from accumulating its own snapshot history; the CLI takes a
 //   fresh snap() per day instead. The CLI owns the wire seq counter (the
 //   recorder keeps stamping its own seq internally), renumbering sink
 //   events as they arrive and giving each day_snapshot the next number,
 //   so seq is strictly increasing across the mixed stream and the
-//   snapshot lands after that day's events.
+//   snapshot lands after that day's events; run_summary takes the next
+//   number after finish() (time = horizon).
+// - --diagnostics-json (U8): diagnostics go to stderr as JSON lines
+//   {severity,path,message,blockId?} instead of human error lines;
+//   exit codes and the --verify stdout success sentence are unchanged.
 // ---------------------------------------------------------------------------
 
 namespace {
 
 void print_usage(std::ostream &output) {
-  output << "Usage: factory_cli [--verify] --layout-json <schematic-json>\n"
-            "       factory_cli [--verify] --layout-stdin < schematic.json\n"
+  output << "Usage: factory_cli [--verify] [--diagnostics-json] "
+            "--layout-json <schematic-json>\n"
+            "       factory_cli [--verify] [--diagnostics-json] "
+            "--layout-stdin < schematic.json\n"
             "       factory_cli --help\n"
             "Input may be a bare schematic or an envelope "
-            "{\"schematic\": {...}, \"scenario\": {...}}.\n";
+            "{\"schematic\": {...}, \"scenario\": {...}}.\n"
+            "--diagnostics-json emits stderr diagnostics as JSON lines "
+            "({\"severity\",\"path\",\"message\",\"blockId\"?}) instead of "
+            "human error lines; exit codes are unchanged.\n";
 }
 
 // --- Minimal JSON reader for the CLI envelope/scenario framing. The
@@ -609,6 +621,147 @@ wire_scenario parse_wire_scenario(const json_value &node) {
   return result;
 }
 
+// --- Structured diagnostics (U8) ---------------------------------------
+// With --diagnostics-json, every diagnostic line on stderr is one JSON
+// object with exactly {severity, path, message} plus "blockId" when the
+// producer knows the offending block. Without the flag the historical
+// human lines are unchanged ("error: <path>: <message>" for factory
+// diagnostics, "error: <message>" for verify diagnostics). Exit codes
+// are identical in both modes (1 verify, 2 parse/compile/scenario).
+// The Go API always passes --diagnostics-json and parses these lines.
+[[nodiscard]] std::string json_quote(std::string_view value) {
+  std::string result{"\""};
+  constexpr std::array<char, 16> hex_digits{'0', '1', '2', '3', '4', '5',
+                                            '6', '7', '8', '9', 'a', 'b',
+                                            'c', 'd', 'e', 'f'};
+  for (const unsigned char character : value) {
+    switch (character) {
+    case '"':
+      result += "\\\"";
+      break;
+    case '\\':
+      result += "\\\\";
+      break;
+    case '\b':
+      result += "\\b";
+      break;
+    case '\f':
+      result += "\\f";
+      break;
+    case '\n':
+      result += "\\n";
+      break;
+    case '\r':
+      result += "\\r";
+      break;
+    case '\t':
+      result += "\\t";
+      break;
+    default:
+      if (character < 0x20) {
+        result += "\\u00";
+        result.push_back(hex_digits[(character >> 4) & 0xf]);
+        result.push_back(hex_digits[character & 0xf]);
+      } else {
+        result.push_back(static_cast<char>(character));
+      }
+    }
+  }
+  result.push_back('"');
+  return result;
+}
+
+[[nodiscard]] std::string_view severity_name(factory::severity severity) {
+  switch (severity) {
+  case factory::severity::error:
+    return "error";
+  case factory::severity::warning:
+    return "warning";
+  case factory::severity::info:
+    return "info";
+  }
+  return "info";
+}
+
+// Best-effort block attribution for factory diagnostics whose path is
+// "$.blocks[<index>]...": the block id at that schematic index.
+[[nodiscard]] std::optional<std::string>
+block_id_for_path(std::string_view path, const factory::schematic &model) {
+  constexpr std::string_view prefix = "$.blocks[";
+  if (!path.starts_with(prefix))
+    return std::nullopt;
+  const std::size_t digits_begin = prefix.size();
+  const std::size_t digits_end = path.find(']', digits_begin);
+  if (digits_end == std::string_view::npos)
+    return std::nullopt;
+  std::size_t index = 0;
+  for (const char character : path.substr(digits_begin, digits_end - digits_begin)) {
+    if (character < '0' || character > '9')
+      return std::nullopt;
+    index = index * 10 + static_cast<std::size_t>(character - '0');
+  }
+  if (index >= model.blocks.size())
+    return std::nullopt;
+  return model.blocks[index].id;
+}
+
+class diagnostics_emitter {
+public:
+  explicit diagnostics_emitter(bool json_mode) : _json_mode(json_mode) {}
+
+  void emit(std::string_view severity, std::string_view path,
+            std::string_view message,
+            const std::optional<std::string> &block_id,
+            bool human_include_path) {
+    if (_json_mode) {
+      std::cerr << "{\"severity\":" << json_quote(severity)
+                << ",\"path\":"
+                << json_quote(path.empty() ? "$" : path)
+                << ",\"message\":" << json_quote(message);
+      if (block_id.has_value())
+        std::cerr << ",\"blockId\":" << json_quote(block_id.value());
+      std::cerr << "}\n";
+      return;
+    }
+    std::cerr << (severity == "warning" ? "warning: "
+                : severity == "info"    ? "info: "
+                                        : "error: ");
+    if (human_include_path && !path.empty())
+      std::cerr << path << ": ";
+    std::cerr << message << '\n';
+  }
+
+  void emit_factory(const factory::diagnostic &diagnostic,
+                    std::optional<std::string> block_id = std::nullopt) {
+    emit(severity_name(diagnostic.sev), diagnostic.path, diagnostic.message,
+         block_id, true);
+  }
+
+  void emit_verify(const factory::verify_diagnostic &diagnostic) {
+    emit(diagnostic.severity, diagnostic.path, diagnostic.message,
+         diagnostic.block_id, false);
+  }
+
+  // For free-form error text (exceptions): a leading "$..." token, when
+  // present, becomes the path; the remainder is the message.
+  void emit_text(std::string_view full_message) {
+    std::string path{"$"};
+    std::string message{full_message};
+    bool include_path = false;
+    const std::size_t space = full_message.find(' ');
+    if (space != std::string_view::npos &&
+        full_message.substr(0, space).starts_with("$")) {
+      path = std::string{full_message.substr(0, space)};
+      message = std::string{full_message.substr(space + 1)};
+      include_path = true;
+    }
+    emit("error", path, message, std::nullopt, include_path);
+  }
+
+private:
+  bool _json_mode;
+};
+
 // Streaming sink: writes each recorder event as one NDJSON line with the
 // next wire seq, and emits day_snapshot lines between days. See the file
 // header for why the CLI (not the recorder) owns the wire seq.
@@ -633,6 +786,13 @@ public:
         std::span<const factory::log_record>{&record, 1});
   }
 
+  // The single trailing run_summary record, emitted after finish():
+  // seq continues the wire counter, so any events flushed by finish()
+  // itself still precede it.
+  void emit_summary(const factory::run_report &report) {
+    _output << factory::to_run_summary_ndjson(report, _next_seq++);
+  }
+
 private:
   std::ostream &_output;
   std::uint64_t _next_seq{0};
@@ -646,13 +806,23 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; ++i)
     values.emplace_back(argv[i]);
 
+  // --diagnostics-json is honored even when argument parsing itself
+  // fails (scan the raw values), so the Go API always receives JSON
+  // diagnostic lines from its CLI invocations.
+  const bool diagnostics_json_requested = std::any_of(
+      values.begin(), values.end(),
+      [](std::string_view value) { return value == "--diagnostics-json"; });
+  diagnostics_emitter diagnostics(diagnostics_json_requested);
+
   const factory::cli::argument_result parsed_arguments =
       factory::cli::parse_arguments(values);
   if (!parsed_arguments.value) {
-    std::cerr << "error: " << parsed_arguments.error << '\n';
-    print_usage(std::cerr);
+    diagnostics.emit_text(parsed_arguments.error);
+    if (!diagnostics_json_requested)
+      print_usage(std::cerr);
     return 2;
   }
+  diagnostics = diagnostics_emitter(parsed_arguments.value->diagnostics_json);
 
   if (parsed_arguments.value->show_help) {
     print_usage(std::cout);
@@ -670,13 +840,17 @@ int main(int argc, char **argv) {
         break;
       if (layout_json.size() >
           maximum_input_bytes - static_cast<std::size_t>(count)) {
-        std::cerr << "error: schematic input exceeds the 16 MiB size limit\n";
+        diagnostics.emit("error", "$",
+                         "schematic input exceeds the 16 MiB size limit",
+                         std::nullopt, false);
         return 2;
       }
       layout_json.append(buffer, static_cast<std::size_t>(count));
     }
     if (std::cin.bad()) {
-      std::cerr << "error: unable to read schematic from standard input\n";
+      diagnostics.emit("error", "$",
+                       "unable to read schematic from standard input",
+                       std::nullopt, false);
       return 2;
     }
   } else {
@@ -699,7 +873,7 @@ int main(int argc, char **argv) {
           schematic_node.begin, schematic_node.end - schematic_node.begin);
     }
   } catch (const std::exception &error) {
-    std::cerr << "error: " << error.what() << '\n';
+    diagnostics.emit_text(error.what());
     return 2;
   }
 
@@ -707,15 +881,15 @@ int main(int argc, char **argv) {
       factory::parse_schematic(schematic_json);
   if (!parsed_schematic.value) {
     for (const factory::diagnostic &issue : parsed_schematic.diagnostics)
-      std::cerr << "error: " << issue.path << ": " << issue.message << '\n';
+      diagnostics.emit_factory(issue);
     return 2;
   }
 
-  const std::vector<std::string> issues =
-      factory::verify_schematic(*parsed_schematic.value);
+  const std::vector<factory::verify_diagnostic> issues =
+      factory::verify_schematic_structured(*parsed_schematic.value);
   if (!issues.empty()) {
-    for (const std::string &issue : issues)
-      std::cerr << "error: " << issue << '\n';
+    for (const factory::verify_diagnostic &issue : issues)
+      diagnostics.emit_verify(issue);
     return 1;
   }
 
@@ -737,7 +911,7 @@ int main(int argc, char **argv) {
       scenario = parse_wire_scenario(*node);
     }
   } catch (const std::exception &error) {
-    std::cerr << "error: " << error.what() << '\n';
+    diagnostics.emit_text(error.what());
     return 2;
   }
 
@@ -748,9 +922,9 @@ int main(int argc, char **argv) {
                                            .warmup_days = scenario.warmup_days,
                                            .seed = scenario.seed});
   for (const factory::diagnostic &diagnostic : compiled.diagnostics) {
-    std::cerr << (diagnostic.sev == factory::severity::error ? "error: "
-                                                             : "warning: ")
-              << diagnostic.path << ": " << diagnostic.message << '\n';
+    diagnostics.emit_factory(
+        diagnostic,
+        block_id_for_path(diagnostic.path, *parsed_schematic.value));
   }
   if (!compiled.value) {
     return 2;
@@ -777,10 +951,13 @@ int main(int argc, char **argv) {
           return resource.id.str() == resource_name;
         });
     if (found == bundle.factory.resources.end()) {
-      std::cerr << "error: $.scenario.calendars[" << i
-                << "].blockId: calendar block \"" << calendar.block_id
-                << "\" has no compiled processor resource \""
-                << resource_name << "\"\n";
+      diagnostics.emit(
+          "error",
+          "$.scenario.calendars[" + std::to_string(i) + "].blockId",
+          "calendar block \"" + calendar.block_id +
+              "\" has no compiled processor resource \"" + resource_name +
+              "\"",
+          calendar.block_id, true);
       return 2;
     }
     factory::calendar mapped;
@@ -797,10 +974,8 @@ int main(int argc, char **argv) {
       factory::validate(bundle.factory, bundle.scenario);
   if (factory::has_errors(model_diagnostics)) {
     for (const factory::diagnostic &diagnostic : model_diagnostics) {
-      if (diagnostic.sev == factory::severity::error) {
-        std::cerr << "error: " << diagnostic.path << ": "
-                  << diagnostic.message << '\n';
-      }
+      if (diagnostic.sev == factory::severity::error)
+        diagnostics.emit_factory(diagnostic);
     }
     return 2;
   }
@@ -810,19 +985,25 @@ int main(int argc, char **argv) {
             << " connections.\n";
 
   streaming_sink sink(std::cout);
+  // compute_kpis=true (U8): finish() computes the KPI report from the
+  // recorder accumulators (keep_log stays false; the streaming sink is
+  // the drain). finish() is called after the day loop so the trailing
+  // run_summary record carries the full-window KPIs and meta hashes.
   factory::simulation sim(
       bundle, factory::run_options{.snapshot_interval = 0,
                                    .keep_log = false,
-                                   .compute_kpis = false,
+                                   .compute_kpis = true,
                                    .sink = &sink});
   for (std::int64_t day = 1; day <= scenario.horizon_days; ++day) {
     sim.run_until(day);
     sink.emit_snapshot(sim.snap());
     std::cout.flush();
   }
+  const factory::run_report report = sim.finish();
+  sink.emit_summary(report);
   std::cout.flush();
   if (!std::cout) {
-    std::cerr << "error: failed to write event stream\n";
+    diagnostics.emit_text("failed to write event stream");
     return 2;
   }
   return 0;

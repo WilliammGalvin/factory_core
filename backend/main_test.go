@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"factory_core/backend/internal/simdomain"
 	"factory_core/backend/internal/simrunner"
 )
 
@@ -97,7 +98,7 @@ func TestVerifyHandlerReturnsVerifierDiagnostics(t *testing.T) {
 	cliPath := filepath.Join(t.TempDir(), "factory-cli")
 	script := `#!/bin/sh
 cat >/dev/null
-echo 'error: Add at least one enabled Source that produces material.' >&2
+echo '{"severity":"error","path":"$.blocks","message":"Add at least one enabled Source that produces material."}' >&2
 exit 1
 `
 	if err := os.WriteFile(cliPath, []byte(script), 0o700); err != nil {
@@ -118,7 +119,9 @@ exit 1
 		t.Fatalf("decode verification response: %v", err)
 	}
 	if result.Valid || len(result.Errors) != 1 ||
-		result.Errors[0] != "Add at least one enabled Source that produces material." {
+		result.Errors[0].Severity != "error" || result.Errors[0].Path != "$.blocks" ||
+		result.Errors[0].Message != "Add at least one enabled Source that produces material." ||
+		result.Errors[0].BlockID != nil {
 		t.Fatalf("unexpected verification diagnostics: %#v", result)
 	}
 }
@@ -127,7 +130,7 @@ func TestRunHandlerReturns422WhenCLIExitsOne(t *testing.T) {
 	cliPath := filepath.Join(t.TempDir(), "factory-cli")
 	script := `#!/bin/sh
 cat >/dev/null
-echo 'error: x' >&2
+echo '{"severity":"error","path":"$.blocks[1]","message":"Destination \"Destination\" cannot be reached with its configured item.","blockId":"destination"}' >&2
 exit 1
 `
 	if err := os.WriteFile(cliPath, []byte(script), 0o700); err != nil {
@@ -147,8 +150,72 @@ exit 1
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatalf("decode run diagnostics response: %v", err)
 	}
-	if result.Valid || len(result.Errors) != 1 || result.Errors[0] != "x" {
+	if result.Valid || len(result.Errors) != 1 || result.Errors[0].Severity != "error" ||
+		result.Errors[0].Path != "$.blocks[1]" ||
+		result.Errors[0].Message != "Destination \"Destination\" cannot be reached with its configured item." ||
+		result.Errors[0].BlockID == nil || *result.Errors[0].BlockID != "destination" {
 		t.Fatalf("unexpected run diagnostics: %#v", result)
+	}
+}
+
+func TestRunHandlerReturns422WhenCLIExitsTwoWithStructuredDiagnostics(t *testing.T) {
+	cliPath := filepath.Join(t.TempDir(), "factory-cli")
+	script := `#!/bin/sh
+cat >/dev/null
+echo '{"severity":"error","path":"$.scenario.calendars[0].blockId","message":"calendar block \"source\" has no compiled processor resource \"source/resource\"","blockId":"source"}' >&2
+exit 2
+`
+	if err := os.WriteFile(cliPath, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake CLI: %v", err)
+	}
+
+	api := &server{runner: simrunner.NewRunner(cliPath, time.Second)}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/runs",
+		strings.NewReader(`{"schematic":`+validSchematicJSON+`}`))
+	response := httptest.NewRecorder()
+	api.run(response, request)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("got status %d, want 422: %s", response.Code, response.Body.String())
+	}
+
+	var result verificationResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode run diagnostics response: %v", err)
+	}
+	if result.Valid || len(result.Errors) != 1 ||
+		result.Errors[0].Path != "$.scenario.calendars[0].blockId" ||
+		result.Errors[0].BlockID == nil || *result.Errors[0].BlockID != "source" {
+		t.Fatalf("unexpected run diagnostics: %#v", result)
+	}
+}
+
+func TestVerifyHandlerReturns422WhenCLIExitsTwoWithStructuredDiagnostics(t *testing.T) {
+	cliPath := filepath.Join(t.TempDir(), "factory-cli")
+	script := `#!/bin/sh
+cat >/dev/null
+echo '{"severity":"error","path":"$.blocks[0].config.parts","message":"block \"source\" processor processingTicks must be positive"}' >&2
+exit 2
+`
+	if err := os.WriteFile(cliPath, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake CLI: %v", err)
+	}
+
+	api := &server{runner: simrunner.NewRunner(cliPath, time.Second)}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/verify",
+		strings.NewReader(`{"schematic":`+validSchematicJSON+`}`))
+	response := httptest.NewRecorder()
+	api.verify(response, request)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("got status %d, want 422: %s", response.Code, response.Body.String())
+	}
+
+	var result verificationResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode verify diagnostics response: %v", err)
+	}
+	if result.Valid || len(result.Errors) != 1 ||
+		result.Errors[0].Message != "block \"source\" processor processingTicks must be positive" {
+		t.Fatalf("unexpected verify diagnostics: %#v", result)
 	}
 }
 
@@ -268,6 +335,20 @@ const u8HugeSchematicJSON = `{
   "connections": [{"id": "wire-1", "from": "source", "to": "store", "delayTicks": 1}]
 }`
 
+const u8ProcessorSchematicJSON = `{
+  "schemaVersion": "1.0",
+  "grid": {"columns": 128, "rows": 128, "coordinateSystem": "zero-based"},
+  "blocks": [
+    {"id": "source", "name": "Source", "position": {"column": 1, "row": 2},
+     "config": {"capacityPerMinute": 60, "enabled": true, "parts": [
+       {"type": "source", "item": "plate", "quantityPerCycle": 1, "intervalTicks": 1}]}},
+    {"id": "assembler", "name": "Assembler", "position": {"column": 2, "row": 2},
+     "config": {"capacityPerMinute": 60, "enabled": true, "parts": [
+       {"type": "processor", "inputItem": "plate", "outputItem": "widget", "processingTicks": 1, "scrapPercent": 0}]}}
+  ],
+  "connections": [{"id": "wire-1", "from": "source", "to": "assembler", "delayTicks": 1}]
+}`
+
 func writeU8FakeCLI(t *testing.T, script string) string {
 	t.Helper()
 	cliPath := filepath.Join(t.TempDir(), "factory-cli")
@@ -285,9 +366,9 @@ func TestU8RunForwardsScenarioEnvelopeOnlyWhenPresent(t *testing.T) {
 
 	scenario := `{"horizonDays":5,"warmupDays":1,"seed":7,` +
 		`"orders":[{"id":"o-1","item":"plate","quantity":2,"releaseDay":0,"dueDay":4,"priority":3}],` +
-		`"calendars":[{"blockId":"source","periodDays":7,"windows":[{"startDay":0,"endDay":5}]}]}`
+		`"calendars":[{"blockId":"assembler","periodDays":7,"windows":[{"startDay":0,"endDay":5}]}]}`
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/runs",
-		strings.NewReader(`{"schematic":`+validSchematicJSON+`,"scenario":`+scenario+`}`))
+		strings.NewReader(`{"schematic":`+u8ProcessorSchematicJSON+`,"scenario":`+scenario+`}`))
 	response := httptest.NewRecorder()
 	api.run(response, request)
 	if response.Code != http.StatusOK {
@@ -405,6 +486,9 @@ func TestU8ScenarioValidationRejectsInvalidScenarios(t *testing.T) {
 		{"window end beyond periodDays", `{"horizonDays":5,"calendars":[{"blockId":"source","periodDays":7,"windows":[{"startDay":0,"endDay":8}]}]}`},
 		{"periodDays zero", `{"horizonDays":5,"calendars":[{"blockId":"source","periodDays":0,"windows":[]}]}`},
 		{"unknown window key", `{"horizonDays":5,"calendars":[{"blockId":"source","periodDays":7,"windows":[{"startDay":0,"endDay":5,"bogus":1}]}]}`},
+		{"priority above int32", `{"horizonDays":5,"orders":[{"id":"o1","item":"plate","quantity":1,"releaseDay":0,"priority":2147483648}]}`},
+		{"priority below int32", `{"horizonDays":5,"orders":[{"id":"o1","item":"plate","quantity":1,"releaseDay":0,"priority":-2147483649}]}`},
+		{"calendar on source-only block", `{"horizonDays":5,"calendars":[{"blockId":"source","periodDays":7,"windows":[{"startDay":0,"endDay":5}]}]}`},
 		{"null scenario", `null`},
 		{"scenario not an object", `[1,2]`},
 	}
@@ -461,7 +545,7 @@ func TestCORSMiddleware(t *testing.T) {
 	})
 	handler := corsMiddleware("http://localhost:3000", next)
 
-	for _, path := range []string{"/api/v1/runs", "/api/v1/verify"} {
+	for _, path := range []string{"/api/v1/runs", "/api/v1/runs/estimate", "/api/v1/verify"} {
 		preflight := httptest.NewRequest(http.MethodOptions, path, nil)
 		preflight.Header.Set("Origin", "http://localhost:3000")
 		preflight.Header.Set("Access-Control-Request-Method", "POST")
@@ -473,6 +557,12 @@ func TestCORSMiddleware(t *testing.T) {
 		if got := preflightResponse.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:3000" {
 			t.Fatalf("%s preflight allowed origin = %q", path, got)
 		}
+		if got := preflightResponse.Header().Get("Access-Control-Allow-Methods"); !strings.Contains(got, "POST") {
+			t.Fatalf("%s preflight allow-methods = %q, want POST allowed", path, got)
+		}
+		if got := preflightResponse.Header().Get("Access-Control-Allow-Headers"); !strings.Contains(got, "Content-Type") {
+			t.Fatalf("%s preflight allow-headers = %q, want Content-Type allowed", path, got)
+		}
 	}
 
 	disallowed := httptest.NewRequest(http.MethodPost, "/api/v1/runs", nil)
@@ -481,5 +571,94 @@ func TestCORSMiddleware(t *testing.T) {
 	handler.ServeHTTP(disallowedResponse, disallowed)
 	if disallowedResponse.Code != http.StatusForbidden {
 		t.Fatalf("disallowed origin got status %d, want 403", disallowedResponse.Code)
+	}
+}
+
+// --- U8 (frontend overhaul): estimate endpoint, alignment ---
+
+func decodeSchematicForEstimate(t *testing.T, raw string) simdomain.Schematic {
+	t.Helper()
+	var model simdomain.Schematic
+	if err := simdomain.ValidateSchematicFields([]byte(raw)); err != nil {
+		t.Fatalf("validate schematic fields: %v", err)
+	}
+	if err := simdomain.DecodeStrict([]byte(raw), &model); err != nil {
+		t.Fatalf("decode schematic: %v", err)
+	}
+	if err := simdomain.ValidateSchematic(model); err != nil {
+		t.Fatalf("validate schematic: %v", err)
+	}
+	return model
+}
+
+func TestEstimateHandlerMatchesEstimatorWithoutCLI(t *testing.T) {
+	// Unconfigured runner: estimate is pure Go, so it must still answer.
+	api := &server{runner: simrunner.NewRunner("", time.Second)}
+	handler := newMux(api)
+
+	model := decodeSchematicForEstimate(t, validSchematicJSON)
+	scen := simdomain.DefaultScenario()
+	scen.HorizonDays = 5
+	want := simrunner.EstimateOutputBytes(model, scen)
+
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/runs/estimate",
+		strings.NewReader(`{"schematic":`+validSchematicJSON+`,"scenario":{"horizonDays":5}}`))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("estimate got status %d, want 200: %s", response.Code, response.Body.String())
+	}
+	var result estimateResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode estimate response: %v", err)
+	}
+	if result.EstimatedBytes != want {
+		t.Fatalf("estimatedBytes = %d, want EstimateOutputBytes = %d", result.EstimatedBytes, want)
+	}
+	if result.BudgetBytes != simrunner.MaxOutputBytes {
+		t.Fatalf("budgetBytes = %d, want %d", result.BudgetBytes, simrunner.MaxOutputBytes)
+	}
+}
+
+func TestEstimateHandlerHugeQuantitiesExceedBudget(t *testing.T) {
+	api := &server{runner: simrunner.NewRunner("", time.Second)}
+	model := decodeSchematicForEstimate(t, u8HugeSchematicJSON)
+	scen := simdomain.DefaultScenario()
+	scen.HorizonDays = 5
+	want := simrunner.EstimateOutputBytes(model, scen)
+	if want <= simrunner.MaxOutputBytes {
+		t.Fatalf("fixture estimate %d should exceed budget %d", want, simrunner.MaxOutputBytes)
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/runs/estimate",
+		strings.NewReader(`{"schematic":`+u8HugeSchematicJSON+`,"scenario":{"horizonDays":5}}`))
+	response := httptest.NewRecorder()
+	api.estimate(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("huge estimate got status %d, want 200: %s", response.Code, response.Body.String())
+	}
+	var result estimateResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode estimate response: %v", err)
+	}
+	if result.EstimatedBytes != want || result.EstimatedBytes <= result.BudgetBytes {
+		t.Fatalf("unexpected huge estimate: %#v, want estimatedBytes=%d over budget", result, want)
+	}
+}
+
+func TestEstimateHandlerRejectsInvalidScenario(t *testing.T) {
+	api := &server{runner: simrunner.NewRunner("", time.Second)}
+	for _, scenario := range []string{
+		`{"horizonDays":5,"orders":[{"id":"o1","item":"plate","quantity":1,"releaseDay":0,"priority":2147483648}]}`,
+		`{"horizonDays":5,"calendars":[{"blockId":"source","periodDays":7,"windows":[{"startDay":0,"endDay":5}]}]}`,
+		`{"horizonDays":0}`,
+	} {
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/runs/estimate",
+			strings.NewReader(`{"schematic":`+validSchematicJSON+`,"scenario":`+scenario+`}`))
+		response := httptest.NewRecorder()
+		api.estimate(response, request)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("estimate scenario %s got status %d, want 400: %s", scenario, response.Code, response.Body.String())
+		}
 	}
 }

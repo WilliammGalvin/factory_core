@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <iomanip>
 #include <sstream>
@@ -128,6 +129,84 @@ void append_snapshot_payload(
     output << ",\"quantity\":" << job.quantity << '}';
   }
   output << "]}";
+}
+
+void append_number(std::ostream &output, double value) {
+  // KPI doubles are finite by construction; never emit a non-JSON token
+  // (inf/nan) if a hand-built report violates that.
+  output << (std::isfinite(value) ? value : 0.0);
+}
+
+// The run_summary payload object (see serialize.hpp for the pinned
+// exact keys). Nested arrays mirror append_snapshot_payload's style.
+void append_run_summary_payload(std::ostream &output,
+                                const kpi_report &kpis,
+                                const run_metadata &meta) {
+  output << "{\"kpis\":{\"windowStart\":" << kpis.window_start
+         << ",\"windowEnd\":" << kpis.window_end << ",\"products\":[";
+  bool first = true;
+  for (const product_kpi &product : kpis.products) {
+    if (!first) {
+      output << ',';
+    }
+    first = false;
+    output << "{\"product\":";
+    append_string(output, product.product.str());
+    output << ",\"completed\":" << product.completed
+           << ",\"throughputPerTick\":";
+    append_number(output, product.throughput_per_tick);
+    output << ",\"meanCycleTime\":";
+    append_number(output, product.mean_cycle_time);
+    output << ",\"p95CycleTime\":";
+    append_number(output, product.p95_cycle_time);
+    output << '}';
+  }
+  output << "],\"resources\":[";
+  first = true;
+  for (const resource_kpi &resource : kpis.resources) {
+    if (!first) {
+      output << ',';
+    }
+    first = false;
+    output << "{\"resource\":";
+    append_string(output, resource.resource.str());
+    output << ",\"utilization\":";
+    append_number(output, resource.utilization);
+    output << ",\"downtimeFraction\":";
+    append_number(output, resource.downtime_fraction);
+    output << ",\"jobsProcessed\":" << resource.jobs_processed << '}';
+  }
+  output << "],\"buffers\":[";
+  first = true;
+  for (const buffer_kpi &buffer : kpis.buffers) {
+    if (!first) {
+      output << ',';
+    }
+    first = false;
+    output << "{\"buffer\":";
+    append_string(output, buffer.buffer.str());
+    output << ",\"meanLevel\":";
+    append_number(output, buffer.mean_level);
+    output << ",\"maxLevel\":" << buffer.max_level << ",\"meanWait\":";
+    append_number(output, buffer.mean_wait);
+    output << '}';
+  }
+  output << "],\"meanWip\":";
+  append_number(output, kpis.mean_wip);
+  output << ",\"ordersCompleted\":" << kpis.orders_completed
+         << ",\"ordersLate\":" << kpis.orders_late
+         << ",\"stockoutEvents\":" << kpis.stockout_events << "},\"meta\":{";
+  output << "\"seed\":" << meta.seed
+         << ",\"horizonDays\":" << meta.end_time
+         << ",\"warmupDays\":" << kpis.window_start
+         << ",\"eventsProcessed\":" << meta.events_processed
+         << ",\"modelHash\":";
+  append_string(output, meta.model_hash);
+  output << ",\"scenarioHash\":";
+  append_string(output, meta.scenario_hash);
+  output << ",\"libraryVersion\":";
+  append_string(output, meta.library_version);
+  output << "}}";
 }
 
 void append_event_payload(std::ostream &output, const log_payload &payload) {
@@ -485,6 +564,16 @@ std::string to_ndjson(std::span<const log_record> log) {
     append_event_payload(output, record.paylod);
     output << "}\n";
   }
+  return output.str();
+}
+
+std::string to_run_summary_ndjson(const run_report &report,
+                                  std::uint64_t seq) {
+  std::ostringstream output;
+  output << "{\"seq\":" << seq << ",\"time\":" << report.meta.end_time
+         << ",\"type\":\"run_summary\",\"payload\":";
+  append_run_summary_payload(output, report.kpis, report.meta);
+  output << "}\n";
   return output.str();
 }
 

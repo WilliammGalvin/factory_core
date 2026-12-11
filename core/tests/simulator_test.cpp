@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -699,6 +700,120 @@ int main() {
         records_of<factory::step_finished>(broken_report.log);
     require(broken_finished.size() == 1 && broken_finished[0].first == 8,
             "breakdown suspension delays completion to day 8");
+  }
+
+  // ---- U8: run_summary values equal compute_kpis ground truth -------------
+  {
+    auto schematic = make_schematic({
+        make_block("src", 60, {src_part("ore", 2, 1)}),
+        make_block("proc", 60,
+                   {proc_part("ore", "plate", 2, 0.0),
+                    buf_part("plate", 20, 0)}),
+        make_block("dest", 60, {sink_part("plate", 10)}),
+    });
+    schematic.connections.push_back(factory::schematic_connection{
+        .id = "c1", .from = "src", .to = "proc", .delay_ticks = 1});
+    schematic.connections.push_back(factory::schematic_connection{
+        .id = "c2", .from = "proc", .to = "dest", .delay_ticks = 1});
+    auto bundle = compile_or_die(schematic, 20, 2, 1);
+    bundle.scenario.orders.push_back(factory::order_release{
+        .id = factory::order_id{"o1"},
+        .product = factory::item_id{"plate"},
+        .quantity = 2,
+        .release_at = 0,
+        .due = 1,
+    });
+    bundle.scenario.orders.push_back(factory::order_release{
+        .id = factory::order_id{"o2"},
+        .product = factory::item_id{"plate"},
+        .quantity = 4,
+        .release_at = 0,
+        .due = 9,
+    });
+    bundle.scenario.scheduled_commands.push_back(factory::scheduled_command{
+        .at = 3,
+        .cmd = factory::force_breakdown{
+            .resource = factory::resource_id{"proc/resource"},
+            .repair_time = 2}});
+
+    factory::simulation sim(bundle, daily);
+    const factory::run_report report = sim.finish();
+    require(report.meta.status == factory::run_status::completed,
+            "U8 KPI fixture run completes");
+    require(report.meta.library_version == "1.0.0",
+            "U8 fixture finish() stamps library_version");
+
+    const factory::kpi_report ground =
+        factory::compute_kpis(bundle.factory, report.log, 2, 20);
+    require(kpis_equal(report.kpis, ground),
+            "online KPIs equal compute_kpis(model, log, warmup, horizon)");
+
+    const factory::resource_kpi *proc_resource = nullptr;
+    for (const factory::resource_kpi &resource : ground.resources) {
+      if (resource.resource.str() == "proc/resource")
+        proc_resource = &resource;
+    }
+    const factory::buffer_kpi *proc_buffer = nullptr;
+    for (const factory::buffer_kpi &buffer : ground.buffers) {
+      if (buffer.buffer.str() == "proc/buffer")
+        proc_buffer = &buffer;
+    }
+    require(proc_resource != nullptr && proc_buffer != nullptr,
+            "U8 fixture has proc resource and buffer KPIs");
+    require(proc_resource->utilization > 0.0 &&
+                proc_resource->downtime_fraction > 0.0,
+            "U8 fixture resource is busy with real downtime");
+    require(proc_buffer->max_level > 0,
+            "U8 fixture buffer accumulates stock");
+    require(ground.orders_completed > 0,
+            "U8 fixture completes at least one order");
+
+    const auto fmt = [](double value) {
+      std::ostringstream stream;
+      stream << value;
+      return stream.str();
+    };
+    const std::string summary = factory::to_run_summary_ndjson(report, 77);
+    const std::vector<std::string> expected_fragments{
+        "\"ordersCompleted\":" + std::to_string(ground.orders_completed),
+        "\"ordersLate\":" + std::to_string(ground.orders_late),
+        "\"stockoutEvents\":" + std::to_string(ground.stockout_events),
+        "\"meanWip\":" + fmt(ground.mean_wip),
+        "\"resource\":\"proc/resource\",\"utilization\":" +
+            fmt(proc_resource->utilization) +
+            ",\"downtimeFraction\":" + fmt(proc_resource->downtime_fraction) +
+            ",\"jobsProcessed\":" + std::to_string(proc_resource->jobs_processed),
+        "\"buffer\":\"proc/buffer\",\"meanLevel\":" +
+            fmt(proc_buffer->mean_level) +
+            ",\"maxLevel\":" + std::to_string(proc_buffer->max_level),
+        "\"windowStart\":2,\"windowEnd\":20",
+        "\"seed\":1,\"horizonDays\":20,\"warmupDays\":2",
+        "\"libraryVersion\":\"1.0.0\"",
+    };
+    for (const std::string &fragment : expected_fragments) {
+      require(summary.find(fragment) != std::string::npos,
+              "run_summary carries the ground-truth value: " + fragment);
+    }
+
+    // The CLI configuration (keep_log=false, compute_kpis=true, no
+    // retained log) must produce the same summary values from the
+    // recorder accumulators -- this catches a compute_kpis flip omission.
+    factory::simulation silent(
+        bundle, factory::run_options{.snapshot_interval = 0,
+                                      .keep_log = false,
+                                      .compute_kpis = true});
+    const factory::run_report silent_report = silent.finish();
+    require(silent_report.log.empty(), "U8 silent run retains no log");
+    require(kpis_equal(silent_report.kpis, ground),
+            "keep_log=false KPIs equal ground truth");
+    const std::string silent_summary =
+        factory::to_run_summary_ndjson(silent_report, 78);
+    require(silent_summary.find("\"ordersCompleted\":" +
+                                std::to_string(ground.orders_completed)) !=
+                std::string::npos &&
+                silent_summary.find("\"products\":[{\"product\":") !=
+                    std::string::npos,
+            "keep_log=false run_summary carries non-empty ground-truth KPIs");
   }
 
   // ---- run_replications() + factory path ------------------------------------

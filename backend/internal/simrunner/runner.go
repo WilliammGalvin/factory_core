@@ -26,7 +26,9 @@ const maxErrorBytes = 16 << 10
 var ErrOutputTooLarge = fmt.Errorf("simulator output exceeded the %d MiB limit", MaxOutputBytes>>20)
 
 // Runner executes the simulator CLI (--layout-stdin for runs, plus
-// --verify for verification) with a timeout and capped output buffers.
+// --verify for verification, and --diagnostics-json on both so stderr
+// diagnostics arrive as structured JSON lines) with a timeout and
+// capped output buffers.
 type Runner struct {
 	cliPath string
 	timeout time.Duration
@@ -74,7 +76,7 @@ func (r *Runner) Execute(parent context.Context, payload []byte) ([]json.RawMess
 	ctx, cancel := context.WithTimeout(parent, r.timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, r.cliPath, "--layout-stdin")
+	cmd := exec.CommandContext(ctx, r.cliPath, "--layout-stdin", "--diagnostics-json")
 	cmd.Stdin = bytes.NewReader(payload)
 	output := &cappedBuffer{limit: MaxOutputBytes, onLimit: cancel}
 	stderr := &cappedBuffer{limit: maxErrorBytes}
@@ -104,7 +106,7 @@ func (r *Runner) ExecuteVerification(parent context.Context, payload []byte) (st
 	ctx, cancel := context.WithTimeout(parent, r.timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, r.cliPath, "--verify", "--layout-stdin")
+	cmd := exec.CommandContext(ctx, r.cliPath, "--verify", "--layout-stdin", "--diagnostics-json")
 	cmd.Stdin = bytes.NewReader(payload)
 	output := &cappedBuffer{limit: MaxOutputBytes, onLimit: cancel}
 	stderr := &cappedBuffer{limit: maxErrorBytes}

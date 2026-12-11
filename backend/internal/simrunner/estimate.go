@@ -49,6 +49,9 @@ import (
 //     units/day, so a huge capacity over a short horizon is expensive.
 //   - resource events: failure/repair slack of 2 per processor block
 //     per day plus one shift allowance per calendar window.
+//   - the trailing run_summary record (U8): one flat allowance plus
+//     one entry per product/resource (<= processor blocks each) and
+//     per upper-bound buffer, at the same 256 bytes each.
 //
 // The block capacityPerMinute daily gate is intentionally not used to
 // cap these terms (the estimate stays a pure upper bound on the
@@ -190,7 +193,12 @@ func EstimateOutputBytes(model simdomain.Schematic, scen simdomain.Scenario) int
 	eventsPerDay = addSaturating(eventsPerDay, calendarWindows)
 
 	perDayBytes := addSaturating(snapshotBytes, mulSaturating(eventsPerDay, bytesPerEvent))
-	return mulSaturating(horizon, perDayBytes)
+
+	summaryEntries := mulSaturating(2, processorBlocks)
+	summaryEntries = addSaturating(summaryEntries, buffersUpper)
+	summaryBytes := addSaturating(int64(1024), mulSaturating(summaryEntries, bytesPerEvent))
+
+	return addSaturating(mulSaturating(horizon, perDayBytes), summaryBytes)
 }
 
 func nonNegative(value int64) int64 {

@@ -1296,6 +1296,7 @@ struct simulation::impl {
     }
     run_report report;
     report.meta.schema_version = factory_ref().schema_version;
+    report.meta.library_version = std::string{k_library_version};
     report.meta.model_hash = hash_of(factory_ref());
     report.meta.scenario_hash = hash_of(scenario_ref());
     report.meta.seed = seed_;
@@ -1343,6 +1344,7 @@ namespace {
                                         std::vector<diagnostic> diags) {
   run_report report;
   report.meta.schema_version = model.schema_version;
+  report.meta.library_version = std::string{k_library_version};
   report.meta.model_hash = hash_of(model);
   report.meta.scenario_hash = hash_of(scen);
   report.meta.seed = scen.seed;

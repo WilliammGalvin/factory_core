@@ -315,6 +315,40 @@ int main() {
           "transport delay is parsed");
   require(factory::verify_schematic(*valid_flow.value).empty(),
           "connected source, assembler, and destination verify");
+  require(factory::verify_schematic_structured(*valid_flow.value).empty(),
+          "structured verify agrees on a valid flow");
+
+  // U8: structured diagnostics carry block attribution; the legacy
+  // string API returns exactly their messages in order.
+  {
+    const auto blocked =
+        factory::parse_schematic(std::string(blocked_flow_schematic));
+    require(blocked.value.has_value(), "blocked-flow schematic parses");
+    const std::vector<factory::verify_diagnostic> structured =
+        factory::verify_schematic_structured(*blocked.value);
+    const std::vector<std::string> legacy =
+        factory::verify_schematic(*blocked.value);
+    require(!structured.empty() && structured.size() == legacy.size(),
+            "structured and legacy verify report the same diagnostics");
+    bool saw_destination = false;
+    for (std::size_t i = 0; i < structured.size(); ++i) {
+      require(structured[i].message == legacy[i],
+              "legacy verify_schematic returns structured messages");
+      require(structured[i].severity == "error",
+              "verify diagnostics are errors");
+      if (structured[i].block_id.has_value() &&
+          structured[i].block_id.value() == "destination") {
+        saw_destination = true;
+        require(structured[i].path == "$.blocks[1]",
+                "unreachable destination path names its block index");
+        require(structured[i].message.find("Destination") !=
+                    std::string::npos,
+                "unreachable destination diagnostic names the destination");
+      }
+    }
+    require(saw_destination,
+            "structured verify attributes the unreachable-sink block");
+  }
 
   const auto incompatible_flow = factory::parse_schematic(
       std::string(valid_flow_schematic).replace(
@@ -353,6 +387,18 @@ int main() {
   require(verify_cli_arguments.value.has_value() &&
               verify_cli_arguments.value->verify,
           "CLI accepts verifier mode");
+  const auto diagnostics_cli_arguments = factory::cli::parse_arguments(
+      {"--diagnostics-json", "--layout-stdin"});
+  require(diagnostics_cli_arguments.value.has_value() &&
+              diagnostics_cli_arguments.value->diagnostics_json,
+          "CLI accepts --diagnostics-json mode");
+  require(!factory::cli::parse_arguments(
+               {"--diagnostics-json", "--diagnostics-json", "--layout-stdin"})
+               .value.has_value(),
+          "CLI rejects duplicate --diagnostics-json");
+  require(!factory::cli::parse_arguments({"--help", "--diagnostics-json"})
+               .value.has_value(),
+          "CLI rejects --help combined with --diagnostics-json");
 
   const auto conflicting_cli_arguments =
       factory::cli::parse_arguments(
@@ -582,6 +628,36 @@ int main() {
             "day_snapshot NDJSON carries the same payload object");
   }
 
+  // ---- U8: run_summary serialization (exact pinned payload) -------------
+  {
+    factory::run_report summary_report;
+    summary_report.meta.schema_version = "1.0";
+    summary_report.meta.library_version =
+        std::string{factory::k_library_version};
+    summary_report.meta.model_hash = "0123456789abcdef";
+    summary_report.meta.scenario_hash = "fedcba9876543210";
+    summary_report.meta.seed = 7;
+    summary_report.meta.end_time = 10;
+    summary_report.meta.events_processed = 42;
+    summary_report.kpis.window_start = 2;
+    summary_report.kpis.window_end = 10;
+    summary_report.kpis.products.push_back(factory::product_kpi{
+        factory::item_id{"plate"}, 5, 0.5, 3.0, 4.0});
+    summary_report.kpis.resources.push_back(factory::resource_kpi{
+        factory::resource_id{"proc/resource"}, 0.25, 0.125, 5});
+    summary_report.kpis.buffers.push_back(factory::buffer_kpi{
+        factory::buffer_id{"proc/buffer"}, 1.5, 3, 0.0});
+    summary_report.kpis.mean_wip = 0.75;
+    summary_report.kpis.orders_completed = 5;
+    summary_report.kpis.orders_late = 1;
+    summary_report.kpis.stockout_events = 2;
+    require(factory::to_run_summary_ndjson(summary_report, 3) ==
+                R"json({"seq":3,"time":10,"type":"run_summary","payload":{"kpis":{"windowStart":2,"windowEnd":10,"products":[{"product":"plate","completed":5,"throughputPerTick":0.5,"meanCycleTime":3,"p95CycleTime":4}],"resources":[{"resource":"proc/resource","utilization":0.25,"downtimeFraction":0.125,"jobsProcessed":5}],"buffers":[{"buffer":"proc/buffer","meanLevel":1.5,"maxLevel":3,"meanWait":0}],"meanWip":0.75,"ordersCompleted":5,"ordersLate":1,"stockoutEvents":2},"meta":{"seed":7,"horizonDays":10,"warmupDays":2,"eventsProcessed":42,"modelHash":"0123456789abcdef","scenarioHash":"fedcba9876543210","libraryVersion":"1.0.0"}}})json" "\n",
+            "run_summary NDJSON pins exact kpis/meta keys and values");
+    require(factory::k_library_version == "1.0.0",
+            "library version constant is pinned");
+  }
+
   // ---- U7: hash_of ---------------------------------------------------------
   {
     factory::factory_def def;
@@ -649,6 +725,8 @@ int main() {
     require(ok_report.meta.model_hash == model_hash &&
                 ok_report.meta.scenario_hash == scenario_hash,
             "run() populates model_hash/scenario_hash");
+    require(ok_report.meta.library_version == "1.0.0",
+            "finish() populates meta.library_version with the constant");
     factory::factory_def invalid_def = def;
     invalid_def.buffers[0].capacity = -1;
     const factory::run_report invalid_report =
@@ -733,6 +811,29 @@ int main() {
     require(snapshot_times ==
                 std::vector<std::int64_t>{1, 2, 3, 4, 5},
             "day_snapshot lines land at day boundaries 1..5");
+    // U8: exactly one trailing run_summary, with non-empty KPI lists
+    // (regression guard against shipping compute_kpis=false).
+    require(count_occurrences(env_run.stdout_text,
+                              "\"type\":\"run_summary\"") == 1,
+            "horizon-5 run emits exactly one run_summary");
+    require(lines.back().find("\"type\":\"run_summary\"") !=
+                std::string::npos,
+            "run_summary is the final line of the stream");
+    require(lines.back().find("\"products\":[{\"product\":") !=
+                std::string::npos &&
+                lines.back().find("\"resources\":[{\"resource\":") !=
+                    std::string::npos &&
+                lines.back().find("\"buffers\":[{\"buffer\":") !=
+                    std::string::npos,
+            "run_summary KPI lists are non-empty (compute_kpis=true)");
+    require(lines.back().find("\"horizonDays\":5") != std::string::npos &&
+                lines.back().find("\"warmupDays\":0") != std::string::npos &&
+                lines.back().find("\"libraryVersion\":\"1.0.0\"") !=
+                    std::string::npos &&
+                lines.back().find("\"modelHash\":\"") != std::string::npos &&
+                lines.back().find("\"scenarioHash\":\"") !=
+                    std::string::npos,
+            "run_summary meta carries horizon/warmup/hashes/version");
 
     // Bare schematic (defaults: horizon 365) shares the first five days
     // with the explicit horizon-5 envelope carrying the same defaults.
@@ -743,8 +844,12 @@ int main() {
     require(env_defaults_run.exit_code == 0,
             "horizon-5 defaults envelope exits 0");
     require(prefix_through_snapshots(valid_run_cli.stdout_text, 5) ==
-                env_defaults_run.stdout_text,
+                prefix_through_snapshots(env_defaults_run.stdout_text, 5),
             "bare run prefix equals explicit horizon-5 defaults run");
+    require(count_occurrences(env_defaults_run.stdout_text,
+                              "\"type\":\"run_summary\"") == 1,
+            "horizon-5 defaults run ends with run_summary after the "
+            "shared snapshot prefix");
 
     // --layout-json accepts the same envelope.
     const std::string layout_args = "--layout-json '" + envelope5 + "'";
@@ -808,10 +913,71 @@ int main() {
             "blocked-flow envelope run still exits 1 with empty stdout");
   }
 
+  // ---- U8: --diagnostics-json structured stderr ---------------------------
+  {
+    const cli_run_result blocked_json = run_factory_cli(
+        cli_path, "--diagnostics-json --layout-stdin", &blocked_flow);
+    require(blocked_json.exit_code == 1 && blocked_json.stdout_text.empty(),
+            "diagnostics-json blocked flow still exits 1 with empty stdout");
+    require(blocked_json.stderr_text.find("\"severity\":\"error\"") !=
+                std::string::npos &&
+                blocked_json.stderr_text.find("\"path\":\"$.blocks[1]\"") !=
+                    std::string::npos &&
+                blocked_json.stderr_text.find("\"blockId\":\"destination\"") !=
+                    std::string::npos,
+            "diagnostics-json blocked flow attributes the destination block");
+
+    const std::string calendar_source = make_envelope(
+        valid_flow_schematic,
+        R"json({"horizonDays":5,"calendars":[{"blockId":"source","periodDays":7,"windows":[{"startDay":0,"endDay":5}]}]})json");
+    const cli_run_result calendar_json = run_factory_cli(
+        cli_path, "--diagnostics-json --layout-stdin", &calendar_source);
+    require(calendar_json.exit_code == 2 && calendar_json.stdout_text.empty(),
+            "calendar on a source block exits 2");
+    require(calendar_json.stderr_text.find(
+                    "\"path\":\"$.scenario.calendars[0].blockId\"") !=
+                std::string::npos &&
+                calendar_json.stderr_text.find("\"blockId\":\"source\"") !=
+                    std::string::npos,
+            "calendar compile diagnostic is structured with blockId");
+
+    const std::string bad_horizon = make_envelope(
+        valid_flow_schematic, R"json({"horizonDays":0})json");
+    const cli_run_result bad_horizon_json = run_factory_cli(
+        cli_path, "--diagnostics-json --layout-stdin", &bad_horizon);
+    require(bad_horizon_json.exit_code == 2 &&
+                bad_horizon_json.stderr_text.find(
+                    "\"path\":\"$.scenario.horizonDays\"") !=
+                    std::string::npos,
+            "scenario diagnostics are structured in json mode");
+
+    const cli_run_result verify_json = run_factory_cli(
+        cli_path, "--verify --diagnostics-json --layout-stdin",
+        &valid_flow_json);
+    require(verify_json.exit_code == 0 &&
+                verify_json.stdout_text.find("Schematic verified:") !=
+                    std::string::npos,
+            "--verify success sentence stays on stdout in json mode");
+
+    const std::string envelope5_json = make_envelope(
+        valid_flow_schematic, R"json({"horizonDays":5})json");
+    const cli_run_result run_json = run_factory_cli(
+        cli_path, "--diagnostics-json --layout-stdin", &envelope5_json);
+    const cli_run_result run_human =
+        run_factory_cli(cli_path, "--layout-stdin", &envelope5_json);
+    require(run_json.exit_code == 0 &&
+                run_json.stdout_text == run_human.stdout_text,
+            "--diagnostics-json does not change the event stream");
+  }
+
   // ---- U11: determinism golden (valid-full, 365 days, seed 1) -------------
   // Pinned FNV-1a 64 hash of the CLI stdout bytes, computed from the
   // current (post push-order-fix) stream; any byte change in the
   // 365-day run -- event order, snapshot contents, payloads -- fails.
+  // U8 re-pin: the stream intentionally gains exactly one trailing
+  // run_summary record (plus its seq), so the hash changed from
+  // b9cea03ad5ce458b to the constant below; all preceding bytes are
+  // unchanged (the envelope prefix comparison above pins that).
   {
     const char *golden_testdata = std::getenv("FACTORY_TESTDATA_DIR");
     const std::filesystem::path golden_dir =
@@ -836,8 +1002,27 @@ int main() {
     require(count_occurrences(golden_first.stdout_text,
                               "\"type\":\"day_snapshot\"") == 365,
             "golden run emits exactly 365 day_snapshot lines");
-    require(fnv1a64_hex(golden_first.stdout_text) == "b9cea03ad5ce458b",
-            "golden FNV-1a hash matches the pinned constant");
+    require(count_occurrences(golden_first.stdout_text,
+                              "\"type\":\"run_summary\"") == 1,
+            "golden run emits exactly one run_summary (U8)");
+    {
+      const std::vector<std::string> golden_lines =
+          split_lines(golden_first.stdout_text);
+      require(!golden_lines.empty() &&
+                  golden_lines.back().find("\"type\":\"run_summary\"") !=
+                      std::string::npos,
+              "golden run_summary is the final line");
+      require(golden_lines.back().find("\"horizonDays\":365") !=
+                  std::string::npos &&
+                  golden_lines.back().find("\"windowStart\":0") !=
+                      std::string::npos &&
+                  golden_lines.back().find("\"windowEnd\":365") !=
+                      std::string::npos,
+              "golden run_summary meta/kpis window covers the 365 days");
+    }
+    require(fnv1a64_hex(golden_first.stdout_text) == "df5e624253927902",
+            "golden FNV-1a hash matches the pinned constant (U8: "
+            "includes the trailing run_summary record)");
   }
 
   const char *testdata = std::getenv("FACTORY_TESTDATA_DIR");

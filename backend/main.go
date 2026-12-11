@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -40,9 +39,14 @@ type runResult struct {
 }
 
 type verificationResult struct {
-	Valid   bool     `json:"valid"`
-	Message string   `json:"message,omitempty"`
-	Errors  []string `json:"errors,omitempty"`
+	Valid   bool                   `json:"valid"`
+	Message string                 `json:"message,omitempty"`
+	Errors  []simdomain.Diagnostic `json:"errors,omitempty"`
+}
+
+type estimateResult struct {
+	EstimatedBytes int64 `json:"estimatedBytes"`
+	BudgetBytes    int64 `json:"budgetBytes"`
 }
 
 type apiError struct {
@@ -109,6 +113,7 @@ func newMux(api *server) *http.ServeMux {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /api/v1/runs", api.run)
+	mux.HandleFunc("POST /api/v1/runs/estimate", api.estimate)
 	mux.HandleFunc("POST /api/v1/verify", api.verify)
 	return mux
 }
@@ -126,7 +131,7 @@ func corsMiddleware(allowedOrigin string, next http.Handler) http.Handler {
 		}
 
 		if r.Method == http.MethodOptions &&
-			(r.URL.Path == "/api/v1/runs" || r.URL.Path == "/api/v1/verify") {
+			(r.URL.Path == "/api/v1/runs" || r.URL.Path == "/api/v1/runs/estimate" || r.URL.Path == "/api/v1/verify") {
 			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 			w.WriteHeader(http.StatusNoContent)
@@ -160,16 +165,7 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusRequestEntityTooLarge, "Simulator output exceeds the 16 MB limit.")
 			return
 		}
-		var exitError *exec.ExitError
-		if errors.As(err, &exitError) && exitError.ExitCode() == 1 {
-			diagnostics := strings.Split(strings.TrimSpace(stderr), "\n")
-			for index := range diagnostics {
-				diagnostics[index] = strings.TrimPrefix(diagnostics[index], "error: ")
-			}
-			writeJSON(w, http.StatusUnprocessableEntity, verificationResult{
-				Valid:  false,
-				Errors: diagnostics,
-			})
+		if writeCLIExitDiagnostics(w, err, stderr) {
 			return
 		}
 		log.Printf("Simulator run failed: %v; stderr: %s", err, stderr)
@@ -205,16 +201,7 @@ func (s *server) verify(w http.ResponseWriter, r *http.Request) {
 	}
 	message, stderr, err := s.runner.ExecuteVerification(r.Context(), payload)
 	if err != nil {
-		var exitError *exec.ExitError
-		if errors.As(err, &exitError) && exitError.ExitCode() == 1 {
-			diagnostics := strings.Split(strings.TrimSpace(stderr), "\n")
-			for index := range diagnostics {
-				diagnostics[index] = strings.TrimPrefix(diagnostics[index], "error: ")
-			}
-			writeJSON(w, http.StatusUnprocessableEntity, verificationResult{
-				Valid:  false,
-				Errors: diagnostics,
-			})
+		if writeCLIExitDiagnostics(w, err, stderr) {
 			return
 		}
 		log.Printf("Schematic verification failed: %v; stderr: %s", err, stderr)
@@ -223,6 +210,54 @@ func (s *server) verify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, verificationResult{Valid: true, Message: message})
+}
+
+// estimate handles POST /api/v1/runs/estimate: the same request
+// validation as runs (400s, normalized scenario defaults) but no CLI
+// execution and no 503 when the CLI is unconfigured. The response
+// numbers are exactly the pre-flight EstimateOutputBytes figure a run
+// would be judged against, and the 16 MiB output budget.
+func (s *server) estimate(w http.ResponseWriter, r *http.Request) {
+	model, scen, _, ok := decodeRunRequest(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, estimateResult{
+		EstimatedBytes: simrunner.EstimateOutputBytes(model, scen),
+		BudgetBytes:    simrunner.MaxOutputBytes,
+	})
+}
+
+// writeCLIExitDiagnostics maps CLI failures to structured 422s (U8):
+// exit 1 (verification diagnostics) always, and exit 2 when the CLI
+// emitted structured --diagnostics-json lines (compile/parse/scenario
+// diagnostics for a Go-accepted request). Unstructured exit-2 output
+// (usage/IO/internal failures) is left to the caller's 500 handling.
+// It reports whether it wrote the response.
+func writeCLIExitDiagnostics(w http.ResponseWriter, err error, stderr string) bool {
+	var exitError *exec.ExitError
+	if !errors.As(err, &exitError) {
+		return false
+	}
+	switch exitError.ExitCode() {
+	case 1:
+		writeJSON(w, http.StatusUnprocessableEntity, verificationResult{
+			Valid:  false,
+			Errors: simdomain.DiagnosticsFromStderr(stderr),
+		})
+		return true
+	case 2:
+		diagnostics, ok := simdomain.ParseDiagnostics(stderr)
+		if !ok {
+			return false
+		}
+		writeJSON(w, http.StatusUnprocessableEntity, verificationResult{
+			Valid:  false,
+			Errors: diagnostics,
+		})
+		return true
+	}
+	return false
 }
 
 // decodeSchematicRequest decodes a verify request: schematic-only. A
@@ -287,10 +322,22 @@ func decodeRequest(w http.ResponseWriter, r *http.Request, forRun bool) (simdoma
 	scen := simdomain.DefaultScenario()
 	if forRun && len(request.Scenario) > 0 {
 		blockIDs := make(map[string]struct{}, len(model.Blocks))
+		processorBlockIDs := make(map[string]struct{}, len(model.Blocks))
 		for _, item := range model.Blocks {
 			blockIDs[item.ID] = struct{}{}
+			if !item.Config.Enabled {
+				continue
+			}
+			for _, rawPart := range item.Config.Parts {
+				var header struct {
+					Type string `json:"type"`
+				}
+				if err := json.Unmarshal(rawPart, &header); err == nil && header.Type == "processor" {
+					processorBlockIDs[item.ID] = struct{}{}
+				}
+			}
 		}
-		parsed, err := simdomain.ValidateScenario(request.Scenario, blockIDs)
+		parsed, err := simdomain.ValidateScenario(request.Scenario, blockIDs, processorBlockIDs)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return simdomain.Schematic{}, simdomain.Scenario{}, nil, false
