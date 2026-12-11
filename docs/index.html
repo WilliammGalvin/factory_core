@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>factory_core — Architecture &amp; Simulation Kernel</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; line-height: 1.6; }
+  header { max-width: 880px; margin: 0 auto; padding: 1.5rem 1.25rem 0; }
+  header h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
+  header p { margin: 0; opacity: .75; font-size: .9rem; }
+  main { max-width: 880px; margin: 0 auto; padding: 1rem 1.25rem 4rem; }
+  main h1 { font-size: 1.8rem; } main h2 { margin-top: 2.2em; border-bottom: 1px solid #8884; padding-bottom: .3em; }
+  main h3 { margin-top: 1.6em; }
+  pre { background: #8882; padding: .8em 1em; overflow-x: auto; border-radius: 6px; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88em; }
+  table { border-collapse: collapse; margin: 1em 0; display: block; overflow-x: auto; }
+  th, td { border: 1px solid #8886; padding: .35em .6em; text-align: left; vertical-align: top; }
+  .mermaid { background: transparent; text-align: center; }
+  #error { color: #b3261e; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>factory_core documentation</h1>
+  <p>Source: <a href="architecture.md"><code>architecture.md</code></a> (renders natively on GitHub).
+     Serve locally with <code>python3 -m http.server 8000 --directory docs</code> and open this page.
+     Diagram rendering (Mermaid) and Markdown parsing (Marked) load from CDN; without internet the
+     Markdown source above is the readable fallback.</p>
+</header>
+<main id="content">Loading architecture.md…</main>
+<p id="error"></p>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/lib/marked.umd.js"></script>
+<script type="module">
+  const el = document.getElementById('content');
+  const err = document.getElementById('error');
+  try {
+    const md = await (await fetch('architecture.md')).text();
+    el.innerHTML = marked.parse(md);
+    // Turn fenced ```mermaid code blocks into elements Mermaid can render.
+    document.querySelectorAll('code.language-mermaid').forEach((code) => {
+      const pre = document.createElement('pre');
+      pre.className = 'mermaid';
+      pre.textContent = code.textContent;
+      code.parentElement.replaceWith(pre);
+    });
+    const { default: mermaid } = await import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs');
+    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' });
+    await mermaid.run({ querySelector: '.mermaid' });
+  } catch (e) {
+    err.textContent = 'Could not render: ' + (e && e.message ? e.message : e)
+      + '\nOpen architecture.md directly for the Markdown source.';
+  }
+</script>
+</body>
+</html>
