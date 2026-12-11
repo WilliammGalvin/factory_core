@@ -42,7 +42,7 @@ export function SimulationModeControl({
 }: SimulationModeControlProps) {
   return (
     <div className="pointer-events-none absolute left-1/2 top-3 z-30 flex w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 flex-col items-center gap-2">
-      <div className="pointer-events-auto flex min-h-12 w-full items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-white/95 px-2 py-1 shadow-md">
+      <div className="pointer-events-auto flex min-h-12 w-full flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-white/95 px-2 py-1 shadow-md">
         <div
           aria-label="Simulation mode"
           role="group"
@@ -76,7 +76,7 @@ export function SimulationModeControl({
             );
           })}
         </div>
-        <div className="flex min-w-0 flex-1 items-center justify-end gap-2 overflow-x-auto">
+        <div className="flex min-w-0 flex-1 items-center justify-end gap-2 overflow-x-auto max-sm:w-full max-sm:justify-start">
           {toolbar}
         </div>
       </div>

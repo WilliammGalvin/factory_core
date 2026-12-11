@@ -84,6 +84,7 @@ import { NewPartDialog, PartEditor } from "./part-editor";
 import {
   FlaskConical,
   Download,
+  Keyboard,
   Moon,
   Pencil,
   Plus,
@@ -96,8 +97,86 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { useDialogFocus } from "./dialog-focus";
 
 export type { EditorStorageAdapter } from "./hooks/use-editor-storage";
+
+/**
+ * Single source for the shortcuts help dialog. Keep in lockstep with
+ * `keyboard-nav.ts` / `playback-keys.ts` (the pure keymaps) and the
+ * editor's window-level handler.
+ */
+const SHORTCUT_GROUPS: Array<{
+  title: string;
+  items: Array<{ keys: string[]; description: string }>;
+}> = [
+  {
+    title: "Editor",
+    items: [
+      { keys: ["Ctrl/Cmd", "S"], description: "Save the design" },
+      { keys: ["Ctrl/Cmd", "C"], description: "Copy the inspected block" },
+      { keys: ["Ctrl/Cmd", "V"], description: "Paste the copied block" },
+      { keys: ["Ctrl/Cmd", "Z"], description: "Undo" },
+      { keys: ["Ctrl/Cmd", "Shift", "Z"], description: "Redo" },
+      { keys: ["Ctrl/Cmd", "Y"], description: "Redo (alternate)" },
+      { keys: ["Esc"], description: "Cancel placement, wiring, or fullscreen" },
+    ],
+  },
+  {
+    title: "Grid",
+    items: [
+      { keys: ["Tab"], description: "Focus the grid and its first block" },
+      {
+        keys: ["←", "→", "↑", "↓"],
+        description: "Move the focus cursor between cells and blocks",
+      },
+      {
+        keys: ["Enter", "Space"],
+        description:
+          "Start a connection from the focused block, complete it on another block, or place the armed block type on an empty cell",
+      },
+      {
+        keys: ["Delete", "Backspace"],
+        description: "Delete the focused block or selected connection",
+      },
+      {
+        keys: ["←", "→", "↑", "↓"],
+        description: "In move mode, nudge the block one cell",
+      },
+      { keys: ["+", "="], description: "Zoom in" },
+      { keys: ["−", "_"], description: "Zoom out" },
+      { keys: ["0"], description: "Reset zoom and position" },
+      { keys: ["Space", "drag"], description: "Pan with the mouse" },
+    ],
+  },
+  {
+    title: "Playback (run bar focused)",
+    items: [
+      { keys: ["Space", "K"], description: "Play or pause" },
+      { keys: ["←", ","], description: "Previous day" },
+      { keys: ["→", "."], description: "Next day" },
+      { keys: ["Home", "End"], description: "Jump to the first or last day" },
+    ],
+  },
+  {
+    title: "Connections and charts",
+    items: [
+      { keys: ["Enter", "Space"], description: "Select a focused connection" },
+      {
+        keys: ["Delete", "Backspace"],
+        description: "Delete a focused connection",
+      },
+      {
+        keys: ["←", "→"],
+        description: "Seek by a day in the stacks chart",
+      },
+      {
+        keys: ["Home", "End"],
+        description: "Jump to the first or last chart day",
+      },
+    ],
+  },
+];
 
 const PART_TYPE_LABELS: Record<FactoryPart["type"], string> = {
   source: "Source",
@@ -787,6 +866,24 @@ export function FactorySimulationEditor({
   } | null>(null);
   const addTemplateDialogRef = useRef<HTMLDialogElement>(null);
   const settingsDialogRef = useRef<HTMLDialogElement>(null);
+  const shortcutsDialogRef = useRef<HTMLDialogElement>(null);
+  const sampleConfirmRef = useRef<HTMLDivElement>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  useDialogFocus({
+    open: shortcutsOpen,
+    containerRef: shortcutsDialogRef,
+    onClose: () => {
+      shortcutsDialogRef.current?.close();
+      setShortcutsOpen(false);
+    },
+  });
+
+  useDialogFocus({
+    open: sampleLoadPending,
+    containerRef: sampleConfirmRef,
+    onClose: () => setSampleLoadPending(false),
+  });
   const importInputRef = useRef<HTMLInputElement>(null);
   const [selectedWireId, setSelectedWireId] = useState<string | null>(null);
   const nextBlockId = useRef(1);
@@ -1277,7 +1374,11 @@ export function FactorySimulationEditor({
     }
   }
 
-  function handleMoveBlock(blockId: string, position: GridPosition) {
+  function handleMoveBlock(
+    blockId: string,
+    position: GridPosition,
+    options?: { keepMoveMode?: boolean },
+  ) {
     const current = modelRef.current;
     const result = tryMoveBlock(current, blockId, position);
     if (!result.ok) {
@@ -1288,7 +1389,9 @@ export function FactorySimulationEditor({
       pushUndo(current);
       commitModel(result.value);
     }
-    setMovingBlockId((current) => (current === blockId ? null : current));
+    if (!options?.keepMoveMode) {
+      setMovingBlockId((current) => (current === blockId ? null : current));
+    }
     setHoveredBlockId(null);
     setSelectedBlockId(blockId);
   }
@@ -1668,9 +1771,12 @@ export function FactorySimulationEditor({
     if (!inspectedWire) {
       return;
     }
+    handleDeleteWireById(inspectedWire.id);
+  }
 
+  function handleDeleteWireById(wireId: string) {
     const current = modelRef.current;
-    const nextModel = deleteWire(current, inspectedWire.id);
+    const nextModel = deleteWire(current, wireId);
     if (nextModel !== current) {
       pushUndo(current);
       commitModel(nextModel);
@@ -1722,7 +1828,7 @@ export function FactorySimulationEditor({
         className={
           fullscreen
             ? "absolute inset-0 flex min-h-0 items-center justify-center"
-            : "absolute left-1/2 top-14 bottom-36 flex w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 min-h-0 items-center justify-center gap-4"
+            : "absolute left-1/2 top-14 bottom-36 flex w-[min(1104px,calc(100%-2rem))] max-lg:w-full -translate-x-1/2 min-h-0 items-center justify-center gap-4"
         }
       >
         <SimulationGrid
@@ -1738,6 +1844,7 @@ export function FactorySimulationEditor({
           movingBlockId={movingBlockId}
           activeBlockId={inspectedBlock?.id ?? null}
           activeWireId={selectedWireId}
+          placementArmed={Boolean(placementTemplateId)}
           expandToFill={fullscreen}
           onToggleFullscreen={() => setFullscreen((value) => !value)}
           onPlace={handlePlace}
@@ -1745,6 +1852,7 @@ export function FactorySimulationEditor({
           onWireBlock={handleWireBlock}
           onDragConnect={handleDragConnect}
           onDeleteBlock={handleDeleteBlockById}
+          onDeleteWire={handleDeleteWireById}
           onSelectBlock={handleSelectBlock}
           onSelectWire={handleSelectWire}
           onHoverBlock={setHoveredBlockId}
@@ -1754,7 +1862,7 @@ export function FactorySimulationEditor({
           className={
             fullscreen
               ? "absolute bottom-4 right-4 top-4 z-20 overflow-y-auto [&>aside]:max-h-none [&>aside]:w-80"
-              : "contents"
+              : "contents max-lg:absolute max-lg:inset-x-2 max-lg:bottom-36 max-lg:top-14 max-lg:z-20 max-lg:overflow-y-auto max-lg:[&>aside]:max-h-none max-lg:[&>aside]:w-full"
           }
         >
         {inspectedWire && wireFromBlock && wireToBlock ? (
@@ -1906,10 +2014,10 @@ export function FactorySimulationEditor({
         className={`absolute bottom-4 left-1/2 flex w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 flex-col overflow-hidden rounded-xl border border-neutral-300 bg-white/95 shadow-sm ${
           paletteTab === "schedule"
             ? "h-[clamp(16rem,44vh,24rem)]"
-            : "h-28"
+            : "h-28 max-sm:h-auto max-sm:min-h-28"
         }`}
       >
-        <div className="flex h-10 shrink-0 items-center justify-between border-b border-neutral-200 px-4">
+        <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-1 border-b border-neutral-200 px-4">
           <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
@@ -2536,14 +2644,76 @@ export function FactorySimulationEditor({
           </button>
         </footer>
       </dialog>
+      <dialog
+        ref={shortcutsDialogRef}
+        aria-labelledby="keyboard-shortcuts-title"
+        onClose={() => setShortcutsOpen(false)}
+        className="fixed inset-0 m-auto max-h-[min(85vh,42rem)] w-[min(36rem,calc(100%-2rem))] overflow-y-auto rounded-xl border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] p-0 text-[var(--sim-text-primary)] shadow-2xl backdrop:bg-[var(--sim-overlay-bg)]"
+      >
+        <div className="flex items-start justify-between gap-4 border-b border-[var(--sim-panel-border-soft)] px-5 py-4">
+          <div>
+            <h2
+              id="keyboard-shortcuts-title"
+              className="text-base font-semibold"
+            >
+              Keyboard shortcuts
+            </h2>
+            <p className="mt-1 text-sm text-[var(--sim-text-muted)]">
+              Every surface is usable without a mouse. Shortcuts are ignored
+              while typing in a field.
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="Close keyboard shortcuts"
+            onClick={() => shortcutsDialogRef.current?.close()}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--sim-text-muted)] hover:bg-[var(--sim-surface-hover)] hover:text-[var(--sim-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-accent)]"
+          >
+            <X aria-hidden="true" size={16} />
+          </button>
+        </div>
+        <div className="space-y-5 px-5 py-4">
+          {SHORTCUT_GROUPS.map((group) => (
+            <section key={group.title} aria-label={group.title}>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--sim-text-muted)]">
+                {group.title}
+              </h3>
+              <div className="mt-2 space-y-2">
+                {group.items.map((item, itemIndex) => (
+                  <div
+                    key={`${group.title}-${itemIndex}`}
+                    className="flex items-start justify-between gap-3 text-sm"
+                  >
+                    <p className="min-w-0 flex-1 text-[var(--sim-text-secondary)]">
+                      {item.description}
+                    </p>
+                    <span className="flex shrink-0 flex-wrap justify-end gap-1">
+                      {item.keys.map((key, keyIndex) => (
+                        <kbd
+                          key={`${key}-${keyIndex}`}
+                          className="rounded border border-[var(--sim-panel-border)] bg-[var(--sim-surface-bg)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--sim-text-primary)]"
+                        >
+                          {key}
+                        </kbd>
+                      ))}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
+      </dialog>
       {sampleLoadPending && (
         <div className="absolute inset-0 z-40 flex items-center justify-center bg-neutral-950/30 p-4 backdrop-blur-[1px]">
           <div
+            ref={sampleConfirmRef}
+            tabIndex={-1}
             role="alertdialog"
             aria-modal="true"
             aria-labelledby="load-sample-confirm-title"
             aria-describedby="load-sample-confirm-description"
-            className="w-full max-w-sm rounded-xl border border-neutral-200 bg-white p-5 shadow-xl"
+            className="w-full max-w-sm rounded-xl border border-neutral-200 bg-white p-5 shadow-xl outline-none"
           >
             <h2 id="load-sample-confirm-title" className="text-base font-semibold">
               Load sample line?
@@ -2696,6 +2866,18 @@ export function FactorySimulationEditor({
               ) : (
                 <Moon aria-hidden="true" size={15} />
               )}
+            </button>
+            <button
+              type="button"
+              aria-label="Keyboard shortcuts"
+              title="Keyboard shortcuts"
+              onClick={() => {
+                setShortcutsOpen(true);
+                shortcutsDialogRef.current?.showModal();
+              }}
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50"
+            >
+              <Keyboard aria-hidden="true" size={15} />
             </button>
             <button
               type="button"

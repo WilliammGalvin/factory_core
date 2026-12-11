@@ -169,11 +169,16 @@ export function StacksChart({
       tabIndex={0}
       role="application"
       aria-label="Buffer stacks over time. Arrow keys seek by day; click a panel to seek."
+      aria-description={`Current day ${cursorDay}. ${
+        hoverReadout.length > 0
+          ? hoverReadout.join(", ")
+          : "No visible series values."
+      }`}
       onKeyDown={handleKeyDown}
       className="rounded-md outline-none focus-visible:ring-2 focus-visible:ring-[var(--sim-accent)]"
     >
       <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--sim-text-muted)]">
-        <span aria-live="polite">
+        <span>
           Day {cursorDay}
           {hoverDay !== null ? " (hover)" : " (playback)"}
         </span>

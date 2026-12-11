@@ -7,8 +7,8 @@ export default function Page() {
   const verifyEndpoint = new URL("/api/v1/verify", apiBaseUrl).toString();
 
   return (
-    <main className="flex h-dvh min-h-[720px] min-w-[960px] flex-col overflow-auto bg-white p-4 font-mono text-neutral-900">
-      <h1 className="mb-3 shrink-0 text-center text-xl">
+    <main className="flex h-dvh flex-col overflow-auto bg-white p-2 font-mono text-neutral-900 sm:p-4">
+      <h1 className="mb-2 shrink-0 text-center text-lg sm:mb-3 sm:text-xl">
         Factory Simulation Editor
       </h1>
       <div className="min-h-0 flex-1">
