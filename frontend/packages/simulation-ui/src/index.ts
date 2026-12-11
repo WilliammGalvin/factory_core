@@ -31,6 +31,10 @@ export {
   type SimulationRunBarProps,
 } from "./simulation/simulation-run-bar";
 export { PartEditor, type PartEditorProps } from "./simulation/part-editor";
+export {
+  StacksChart,
+  type StacksChartProps,
+} from "./simulation/stacks-chart";
 export type {
   TooltipContentProps,
   TooltipProviderProps,

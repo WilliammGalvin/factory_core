@@ -2,16 +2,45 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { List, Pause, Play, RotateCcw, X } from "lucide-react";
 import {
+  ChevronLeft,
+  ChevronRight,
+  List,
+  Pause,
+  Play,
+  RotateCcw,
+  TrendingUp,
+  X,
+} from "lucide-react";
+import {
+  buildDayIndex,
   getPlayedEvents,
   getPlaybackEndTime,
   getPlaybackStartTime,
   PLAYBACK_SPEEDS,
+  resolveSnapshotDay,
+  type SimulationEvent,
   type SimulationPlaybackState,
   type SimulationRunSource,
 } from "@orbit/sim-view";
 import { EVENT_TONE_CLASSES, formatEvent } from "./event-format";
+import { StacksChart } from "./stacks-chart";
+
+function groupEventsByDay(
+  events: readonly SimulationEvent[],
+): Array<[number, SimulationEvent[]]> {
+  const groups = new Map<number, SimulationEvent[]>();
+  for (const event of events) {
+    const day = Math.floor(event.time);
+    const group = groups.get(day);
+    if (group) {
+      group.push(event);
+    } else {
+      groups.set(day, [event]);
+    }
+  }
+  return [...groups.entries()];
+}
 
 export interface SimulationRunBarProps {
   playback: SimulationPlaybackState;
@@ -32,16 +61,42 @@ export function SimulationRunBar({
 }: SimulationRunBarProps) {
   const [eventView, setEventView] = useState<"formatted" | "raw">("formatted");
   const [eventsOpen, setEventsOpen] = useState(false);
+  const [stacksOpen, setStacksOpen] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const stacksDialogRef = useRef<HTMLDivElement>(null);
   const playedEvents = getPlayedEvents(playback);
   const playbackStart = getPlaybackStartTime(playback);
   const playbackEnd = getPlaybackEndTime(playback);
+  const dayIndex = buildDayIndex(playback.events);
+  const snapshotDays = dayIndex.days;
+  const hasSnapshots = snapshotDays.length > 0;
+  const currentSnapshotDay = hasSnapshots
+    ? resolveSnapshotDay(dayIndex, playback.currentTime)
+    : undefined;
+  const maxDay = hasSnapshots
+    ? snapshotDays[snapshotDays.length - 1]
+    : playbackEnd;
+  const currentDayLabel = currentSnapshotDay ?? Math.floor(playback.currentTime);
+  const previousDay = hasSnapshots
+    ? [...snapshotDays]
+        .reverse()
+        .find((day) => day < (currentSnapshotDay ?? playback.currentTime))
+    : Math.max(playbackStart, Math.floor(playback.currentTime) - 1);
+  const nextDay = hasSnapshots
+    ? snapshotDays.find((day) => day > playback.currentTime)
+    : Math.min(playbackEnd, Math.floor(playback.currentTime) + 1);
 
   useEffect(() => {
     if (eventsOpen) {
       dialogRef.current?.focus();
     }
   }, [eventsOpen]);
+
+  useEffect(() => {
+    if (stacksOpen) {
+      stacksDialogRef.current?.focus();
+    }
+  }, [stacksOpen]);
 
   return (
     <>
@@ -76,6 +131,40 @@ export function SimulationRunBar({
               <RotateCcw aria-hidden="true" size={14} />
               Restart
             </button>
+            <button
+              type="button"
+              onClick={() =>
+                previousDay !== undefined && onPlaybackSeek(previousDay)
+              }
+              disabled={
+                playback.events.length === 0 ||
+                previousDay === undefined ||
+                (!hasSnapshots && playback.currentTime <= playbackStart)
+              }
+              aria-label="Previous day"
+              title="Previous day"
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-neutral-200 px-2 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ChevronLeft aria-hidden="true" size={14} />
+              Prev
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                nextDay !== undefined && onPlaybackSeek(nextDay)
+              }
+              disabled={
+                playback.events.length === 0 ||
+                nextDay === undefined ||
+                (!hasSnapshots && playback.currentTime >= playbackEnd)
+              }
+              aria-label="Next day"
+              title="Next day"
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-neutral-200 px-2 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Next
+              <ChevronRight aria-hidden="true" size={14} />
+            </button>
             {source === "demo" && (
               <span
                 role="status"
@@ -103,13 +192,15 @@ export function SimulationRunBar({
             </label>
           </div>
           <div className="flex items-center gap-2 font-mono">
-            <span>{playback.currentTime.toFixed(1)}</span>
+            <span className="shrink-0">
+              Day {currentDayLabel} / {maxDay}
+            </span>
             <input
               type="range"
               aria-label="Seek simulation time"
               min={playbackStart}
               max={playbackEnd}
-              step="0.1"
+              step="1"
               value={playback.currentTime}
               disabled={
                 playback.events.length === 0 || playbackStart === playbackEnd
@@ -119,7 +210,6 @@ export function SimulationRunBar({
               }
               className="min-w-0 flex-1 accent-indigo-600"
             />
-            <span>{playbackEnd}</span>
             <span className="shrink-0 text-neutral-500">
               {playedEvents.length}/{playback.events.length} events
             </span>
@@ -130,18 +220,31 @@ export function SimulationRunBar({
           className="w-px shrink-0 self-stretch bg-neutral-200"
         />
         <div className="flex w-52 shrink-0 flex-col items-stretch justify-center gap-1.5">
-          <button
-            type="button"
-            aria-haspopup="dialog"
-            onClick={() => setEventsOpen(true)}
-            className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
-          >
-            <List aria-hidden="true" size={15} />
-            <span>View events</span>
-            <span className="rounded-full bg-neutral-100 px-1.5 py-0.5 font-mono text-[11px] text-neutral-600">
-              {playedEvents.length}/{playback.events.length}
-            </span>
-          </button>
+          <div className="flex items-stretch gap-1.5">
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              onClick={() => setEventsOpen(true)}
+              className="inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-2 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+            >
+              <List aria-hidden="true" size={15} />
+              <span>View events</span>
+              <span className="rounded-full bg-neutral-100 px-1.5 py-0.5 font-mono text-[11px] text-neutral-600">
+                {playedEvents.length}/{playback.events.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              aria-label="Stacks over time"
+              title="Stacks over time"
+              onClick={() => setStacksOpen(true)}
+              className="inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-2 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+            >
+              <TrendingUp aria-hidden="true" size={15} />
+              <span>Stacks</span>
+            </button>
+          </div>
           <p className="text-center text-[11px] leading-snug text-neutral-500">
             Full event details and payloads
           </p>
@@ -220,59 +323,129 @@ export function SimulationRunBar({
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
                 {playback.events.length > 0 ? (
-                  <ol
-                    aria-label="Replayed simulation events"
-                    aria-live="polite"
-                    className="space-y-2"
-                  >
-                    {playedEvents.map((event) => {
-                      if (eventView === "raw") {
-                        return (
-                          <li
-                            key={event.seq}
-                            className="rounded-lg border border-neutral-200 bg-neutral-50 p-3"
-                          >
-                            <div className="flex items-center justify-between gap-3 font-medium">
-                              <span>
-                                #{event.seq} ·{" "}
-                                {event.type.replace(/_/g, " ")}
-                              </span>
-                              <span className="shrink-0 font-mono text-neutral-500">
-                                t={event.time}
-                              </span>
-                            </div>
-                            <pre className="mt-1.5 whitespace-pre-wrap break-words font-mono text-xs">
-                              {JSON.stringify(event.payload, null, 2)}
-                            </pre>
-                          </li>
-                        );
-                      }
-                      const formatted = formatEvent(event);
-                      return (
+                  eventView === "raw" ? (
+                    <ol
+                      aria-label="Replayed simulation events"
+                      aria-live="polite"
+                      className="space-y-2"
+                    >
+                      {playedEvents.map((event) => (
                         <li
                           key={event.seq}
-                          className={`rounded-lg border border-l-4 border-neutral-200 bg-white px-3 py-2.5 ${EVENT_TONE_CLASSES[formatted.tone]}`}
+                          className="rounded-lg border border-neutral-200 bg-neutral-50 p-3"
                         >
-                          <div className="flex items-center justify-between gap-3">
-                            <span className="font-semibold text-neutral-900">
-                              #{event.seq} · {formatted.title}
+                          <div className="flex items-center justify-between gap-3 font-medium">
+                            <span>
+                              #{event.seq} ·{" "}
+                              {event.type.replace(/_/g, " ")}
                             </span>
                             <span className="shrink-0 font-mono text-neutral-500">
                               t={event.time}
                             </span>
                           </div>
-                          <p className="mt-0.5 break-words text-sm text-neutral-600">
-                            {formatted.summary}
-                          </p>
+                          <pre className="mt-1.5 whitespace-pre-wrap break-words font-mono text-xs">
+                            {JSON.stringify(event.payload, null, 2)}
+                          </pre>
                         </li>
-                      );
-                    })}
-                  </ol>
+                      ))}
+                    </ol>
+                  ) : (
+                    <div
+                      aria-label="Replayed simulation events"
+                      aria-live="polite"
+                      className="space-y-5"
+                    >
+                      {groupEventsByDay(playedEvents).map(([day, dayEvents]) => (
+                        <section key={day} aria-label={`Day ${day}`}>
+                          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-neutral-500">
+                            Day {day}
+                          </h3>
+                          <ol className="space-y-2">
+                            {dayEvents.map((event) => {
+                              const formatted = formatEvent(event);
+                              return (
+                                <li
+                                  key={event.seq}
+                                  className={`rounded-lg border border-l-4 border-neutral-200 bg-white px-3 py-2.5 ${EVENT_TONE_CLASSES[formatted.tone]}`}
+                                >
+                                  <div className="flex items-center justify-between gap-3">
+                                    <span className="font-semibold text-neutral-900">
+                                      #{event.seq} · {formatted.title}
+                                    </span>
+                                    <span className="shrink-0 font-mono text-neutral-500">
+                                      t={event.time}
+                                    </span>
+                                  </div>
+                                  <p className="mt-0.5 break-words text-sm text-neutral-600">
+                                    {formatted.summary}
+                                  </p>
+                                </li>
+                              );
+                            })}
+                          </ol>
+                        </section>
+                      ))}
+                    </div>
+                  )
                 ) : (
                   <p className="text-sm text-neutral-500">
                     No events were emitted for this run.
                   </p>
                 )}
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+      {stacksOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-neutral-950/40 p-4 backdrop-blur-[1px]"
+            onClick={() => setStacksOpen(false)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                setStacksOpen(false);
+              }
+            }}
+          >
+            <div
+              ref={stacksDialogRef}
+              tabIndex={-1}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="stacks-over-time-title"
+              onClick={(event) => event.stopPropagation()}
+              className="flex max-h-[85vh] w-[min(44rem,100%)] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white text-neutral-900 shadow-2xl outline-none"
+            >
+              <div className="flex shrink-0 items-start justify-between gap-4 border-b border-neutral-100 px-5 py-4">
+                <div>
+                  <h2
+                    id="stacks-over-time-title"
+                    className="text-base font-semibold"
+                  >
+                    Stacks over time
+                  </h2>
+                  <p className="mt-1 font-mono text-xs text-neutral-500">
+                    Day {currentDayLabel} / {maxDay} · click the chart to
+                    seek
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close stacks over time"
+                  onClick={() => setStacksOpen(false)}
+                  className="rounded-md p-1 text-neutral-500 hover:bg-neutral-100"
+                >
+                  <X aria-hidden="true" size={16} />
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+                <StacksChart
+                  events={playback.events}
+                  currentDay={playback.currentTime}
+                  onPlaybackSeek={onPlaybackSeek}
+                />
               </div>
             </div>
           </div>,

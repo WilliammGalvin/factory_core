@@ -6,6 +6,7 @@ import {
   isSimulationEvent,
   parseSimulationEventStream,
   parseSimulationRunResult,
+  PLAYBACK_TICKS_PER_SECOND,
   seekPlayback,
   setPlaybackPlaying,
   setPlaybackSpeed,
@@ -189,19 +190,19 @@ describe("simulation event contract", () => {
     const events = [
       {
         seq: 0,
-        time: 10,
+        time: 1,
         type: "order_cancelled",
         payload: { order: "order-1" },
       },
       {
         seq: 1,
-        time: 20,
+        time: 2,
         type: "order_cancelled",
         payload: { order: "order-2" },
       },
       {
         seq: 2,
-        time: 30,
+        time: 3,
         type: "order_cancelled",
         payload: { order: "order-3" },
       },
@@ -210,17 +211,34 @@ describe("simulation event contract", () => {
     expect(playback.currentTime).toBe(0);
     expect(playback.eventIndex).toBe(0);
 
+    // 1 tick (day) per second at 1x; at 2x, 1000ms advances 2 days.
     playback = setPlaybackSpeed(playback, 2);
     playback = setPlaybackPlaying(playback, true);
     playback = advancePlayback(playback, 1000);
-    expect(playback.currentTime).toBe(20);
+    expect(playback.currentTime).toBe(2);
     expect(playback.eventIndex).toBe(2);
     expect(playback.isPlaying).toBe(true);
 
     playback = advancePlayback(playback, 1000);
-    expect(playback.currentTime).toBe(30);
+    expect(playback.currentTime).toBe(3);
     expect(playback.eventIndex).toBe(3);
     expect(playback.isPlaying).toBe(false);
+  });
+
+  it("advances exactly one day per second at 1x", () => {
+    const events = [
+      {
+        seq: 0,
+        time: 5,
+        type: "order_cancelled",
+        payload: { order: "order-1" },
+      },
+    ] as const;
+    let playback = createPlaybackState([...events]);
+    playback = setPlaybackPlaying(playback, true);
+    playback = advancePlayback(playback, 1000);
+    expect(playback.currentTime).toBe(1);
+    expect(PLAYBACK_TICKS_PER_SECOND).toBe(1);
   });
 
   it("seeks, pauses, and restarts playback safely", () => {
@@ -264,5 +282,160 @@ describe("simulation event contract", () => {
     expect(getPlayedEvents(playback)).toEqual([]);
     expect(setPlaybackPlaying(playback, true).isPlaying).toBe(false);
     expect(advancePlayback(playback, 1000)).toEqual(playback);
+  });
+
+  it("accepts a valid day_snapshot event", () => {
+    const event = {
+      seq: 4,
+      time: 12,
+      type: "day_snapshot",
+      payload: {
+        buffers: [{ buffer: "b1", item: "plate", quantity: 3 }],
+        resources: [
+          { resource: "r1", status: "busy", current_job: "job-1" },
+          { resource: "r2", status: "idle", current_job: null },
+          { resource: "r3", status: "down", current_job: null },
+          { resource: "r4", status: "off_shift", current_job: null },
+        ],
+        jobs: [
+          {
+            job: "job-1",
+            order: "o1",
+            next_step: "s1",
+            location: "b1",
+            quantity: 1,
+          },
+        ],
+      },
+    };
+    expect(isSimulationEvent(event)).toBe(true);
+    expect(
+      parseSimulationRunResult({
+        status: "completed",
+        source: "simulator",
+        events: [event],
+      }).events,
+    ).toEqual([event]);
+    expect(
+      parseSimulationEventStream(JSON.stringify(event)),
+    ).toEqual([event]);
+  });
+
+  it("accepts push-source snapshot jobs with empty order and next_step", () => {
+    expect(
+      isSimulationEvent({
+        seq: 0,
+        time: 1,
+        type: "day_snapshot",
+        payload: {
+          buffers: [],
+          resources: [],
+          jobs: [
+            {
+              job: "job-1",
+              order: "",
+              next_step: "",
+              location: "source/out",
+              quantity: 1,
+            },
+          ],
+        },
+      }),
+    ).toBe(true);
+  });
+
+  it("rejects malformed day_snapshot payloads", () => {
+    const base = {
+      buffers: [{ buffer: "b1", item: "plate", quantity: 3 }],
+      resources: [{ resource: "r1", status: "idle", current_job: null }],
+      jobs: [
+        {
+          job: "job-1",
+          order: "o1",
+          next_step: "s1",
+          location: "b1",
+          quantity: 1,
+        },
+      ],
+    };
+    const invalidPayloads: unknown[] = [
+      // extra nested key in a buffer entry
+      {
+        ...base,
+        buffers: [{ buffer: "b1", item: "plate", quantity: 3, extra: 1 }],
+      },
+      // extra key at payload level
+      { ...base, extra: [] },
+      // missing current_job
+      { ...base, resources: [{ resource: "r1", status: "idle" }] },
+      // unsupported status
+      {
+        ...base,
+        resources: [{ resource: "r1", status: "working", current_job: null }],
+      },
+      // current_job wrong types
+      {
+        ...base,
+        resources: [{ resource: "r1", status: "idle", current_job: 42 }],
+      },
+      {
+        ...base,
+        resources: [{ resource: "r1", status: "idle", current_job: "" }],
+      },
+      // current_job must match status: busy <-> string, otherwise null
+      {
+        ...base,
+        resources: [{ resource: "r1", status: "busy", current_job: null }],
+      },
+      {
+        ...base,
+        resources: [
+          { resource: "r1", status: "idle", current_job: "job-1" },
+        ],
+      },
+      // negative / fractional quantities
+      {
+        ...base,
+        buffers: [{ buffer: "b1", item: "plate", quantity: -1 }],
+      },
+      {
+        ...base,
+        jobs: [{ ...base.jobs[0], quantity: -2 }],
+      },
+      {
+        ...base,
+        buffers: [{ buffer: "b1", item: "plate", quantity: 1.5 }],
+      },
+      // missing jobs array
+      { buffers: base.buffers, resources: base.resources },
+      // buffers not an array
+      { ...base, buffers: {} },
+      { ...base, buffers: null },
+      // job entry missing quantity
+      {
+        ...base,
+        jobs: [{ job: "j1", order: "o1", next_step: "s1", location: "b1" }],
+      },
+      // empty buffer/item strings
+      {
+        ...base,
+        buffers: [{ buffer: "", item: "plate", quantity: 3 }],
+      },
+      // extra nested key in a job entry
+      {
+        ...base,
+        jobs: [{ ...base.jobs[0], extra: true }],
+      },
+    ];
+    for (const payload of invalidPayloads) {
+      expect(isSimulationEvent({ seq: 0, time: 1, type: "day_snapshot", payload })).toBe(false);
+      expect(() =>
+        parseSimulationRunResult({
+          status: "completed",
+          source: "simulator",
+          events: [{ seq: 0, time: 1, type: "day_snapshot", payload }],
+        }),
+      ).toThrow("invalid response");
+    }
   });
 });

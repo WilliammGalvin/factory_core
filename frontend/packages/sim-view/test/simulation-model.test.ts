@@ -7,6 +7,7 @@ import {
   createSimulationModel,
   deleteBlock,
   deleteWire,
+  isScheduleValid,
   moveBlock,
   placeBlock,
   restoreBlock,
@@ -15,6 +16,7 @@ import {
   updateWireDelay,
   getBlockType,
   type FactoryPart,
+  type SimulationSchedule,
 } from "../src/simulation-model";
 import { createSchematic } from "../src/schematic";
 import {
@@ -439,5 +441,172 @@ describe("simulation model", () => {
     expect(deleted).toEqual({ ...connected, wires: [] });
     expect(connected.wires).toHaveLength(1);
     expect(deleteWire(deleted, "missing")).toBe(deleted);
+  });
+});
+
+describe("simulation schedule validation", () => {
+  const validSchedule: SimulationSchedule = {
+    horizonDays: 5,
+    warmupDays: 1,
+    seed: 7,
+    orders: [
+      {
+        id: "o-1",
+        item: "plate",
+        quantity: 2,
+        releaseDay: 0,
+        dueDay: 4,
+        priority: 3,
+      },
+      { id: "o-2", item: "widget", quantity: 1, releaseDay: 2 },
+    ],
+    calendars: [
+      {
+        blockId: "source",
+        periodDays: 7,
+        windows: [{ startDay: 0, endDay: 5 }],
+      },
+    ],
+  };
+
+  it("accepts a complete valid schedule with or without known block ids", () => {
+    expect(isScheduleValid(validSchedule)).toBe(true);
+    expect(isScheduleValid(validSchedule, ["source"])).toBe(true);
+    expect(isScheduleValid(validSchedule, new Set(["source"]))).toBe(true);
+    // Any subset of top-level fields is allowed (Go defaults apply).
+    expect(isScheduleValid({ orders: [], calendars: [] })).toBe(true);
+    expect(isScheduleValid({})).toBe(true);
+    expect(isScheduleValid({ seed: 0, orders: [], calendars: [] })).toBe(true);
+  });
+
+  it("rejects non-object schedules", () => {
+    expect(isScheduleValid(undefined)).toBe(false);
+    expect(isScheduleValid(null)).toBe(false);
+    expect(isScheduleValid([])).toBe(false);
+    expect(isScheduleValid("schedule")).toBe(false);
+    expect(isScheduleValid({ ...validSchedule, bogus: 1 })).toBe(false);
+  });
+
+  it("enforces horizon, warmup, and seed bounds including safe integers", () => {
+    const base = { orders: [], calendars: [] };
+    expect(isScheduleValid({ ...base, horizonDays: 0 })).toBe(false);
+    expect(isScheduleValid({ ...base, horizonDays: -1 })).toBe(false);
+    expect(isScheduleValid({ ...base, horizonDays: 1.5 })).toBe(false);
+    expect(isScheduleValid({ ...base, horizonDays: 1 })).toBe(true);
+    expect(
+      isScheduleValid({ ...base, horizonDays: 5, warmupDays: 5 }),
+    ).toBe(false);
+    expect(
+      isScheduleValid({ ...base, horizonDays: 5, warmupDays: -1 }),
+    ).toBe(false);
+    expect(
+      isScheduleValid({ ...base, horizonDays: 5, warmupDays: 4 }),
+    ).toBe(true);
+    // Warmup is checked against the default horizon (365) when omitted.
+    expect(isScheduleValid({ ...base, warmupDays: 365 })).toBe(false);
+    expect(isScheduleValid({ ...base, warmupDays: 364 })).toBe(true);
+    expect(isScheduleValid({ ...base, seed: -1 })).toBe(false);
+    expect(isScheduleValid({ ...base, seed: 1.5 })).toBe(false);
+    expect(isScheduleValid({ ...base, seed: 9007199254740991 })).toBe(true);
+    expect(isScheduleValid({ ...base, seed: 9007199254740992 })).toBe(false);
+  });
+
+  it("enforces order bounds and uniqueness", () => {
+    const order = {
+      id: "o-1",
+      item: "plate",
+      quantity: 1,
+      releaseDay: 0,
+    };
+    const wrap = (orders: unknown[]) => ({ horizonDays: 5, orders, calendars: [] });
+    expect(isScheduleValid(wrap([order]))).toBe(true);
+    expect(isScheduleValid(wrap([{ ...order, quantity: 0 }]))).toBe(false);
+    expect(isScheduleValid(wrap([{ ...order, quantity: -1 }]))).toBe(false);
+    expect(isScheduleValid(wrap([{ ...order, quantity: 1.5 }]))).toBe(false);
+    expect(isScheduleValid(wrap([{ ...order, id: "" }]))).toBe(false);
+    expect(isScheduleValid(wrap([{ ...order, id: "   " }]))).toBe(false);
+    expect(isScheduleValid(wrap([{ ...order, item: "" }]))).toBe(false);
+    expect(isScheduleValid(wrap([{ ...order, releaseDay: 5 }]))).toBe(false);
+    expect(isScheduleValid(wrap([{ ...order, releaseDay: -1 }]))).toBe(false);
+    expect(
+      isScheduleValid(wrap([{ ...order, releaseDay: 2, dueDay: 1 }])),
+    ).toBe(false);
+    expect(
+      isScheduleValid(wrap([{ ...order, releaseDay: 2, dueDay: 2 }])),
+    ).toBe(true);
+    // Go imposes no horizon upper bound on dueDay.
+    expect(
+      isScheduleValid(wrap([{ ...order, releaseDay: 2, dueDay: 10 }])),
+    ).toBe(true);
+    expect(isScheduleValid(wrap([{ ...order, priority: -3 }]))).toBe(true);
+    expect(isScheduleValid(wrap([{ ...order, priority: 1.5 }]))).toBe(false);
+    expect(isScheduleValid(wrap([{ ...order, priority: 9007199254740992 }]))).toBe(
+      false,
+    );
+    expect(isScheduleValid(wrap([order, order]))).toBe(false);
+    expect(isScheduleValid(wrap([{ ...order, bogus: 1 }]))).toBe(false);
+    expect(
+      isScheduleValid(wrap([{ id: "o-1", item: "plate", quantity: 1 }])),
+    ).toBe(false);
+  });
+
+  it("enforces calendar bounds, duplicates, and known block ids", () => {
+    const calendar = {
+      blockId: "source",
+      periodDays: 7,
+      windows: [{ startDay: 0, endDay: 5 }],
+    };
+    const wrap = (calendars: unknown[]) => ({ horizonDays: 5, orders: [], calendars });
+    expect(isScheduleValid(wrap([calendar]))).toBe(true);
+    expect(isScheduleValid(wrap([{ ...calendar, blockId: "" }]))).toBe(false);
+    expect(isScheduleValid(wrap([{ ...calendar, periodDays: 0 }]))).toBe(false);
+    expect(
+      isScheduleValid(wrap([{ ...calendar, windows: [{ startDay: 3, endDay: 3 }] }])),
+    ).toBe(false);
+    expect(
+      isScheduleValid(wrap([{ ...calendar, windows: [{ startDay: 0, endDay: 8 }] }])),
+    ).toBe(false);
+    expect(
+      isScheduleValid(wrap([{ ...calendar, windows: [{ startDay: -1, endDay: 5 }] }])),
+    ).toBe(false);
+    expect(
+      isScheduleValid(wrap([{ ...calendar, windows: [{ startDay: 0.5, endDay: 5 }] }])),
+    ).toBe(false);
+    expect(isScheduleValid(wrap([calendar, calendar]))).toBe(false);
+    expect(isScheduleValid(wrap([calendar]), ["other"])).toBe(false);
+    expect(isScheduleValid(wrap([calendar]), ["source"])).toBe(true);
+    expect(
+      isScheduleValid(wrap([{ ...calendar, windows: [{ startDay: 0, endDay: 5, bogus: 1 }] }])),
+    ).toBe(false);
+    expect(isScheduleValid(wrap([{ blockId: "source", periodDays: 7 }]))).toBe(
+      false,
+    );
+    // An empty windows array is valid at the contract level.
+    expect(isScheduleValid(wrap([{ ...calendar, windows: [] }]))).toBe(true);
+  });
+
+  it("preserves the schedule across model mutations", () => {
+    const model = {
+      ...createDemoSimulationModel(),
+      schedule: validSchedule,
+    };
+    expect(deleteBlock(model, "assembler").schedule).toEqual(validSchedule);
+    expect(placeBlock(model, "extra", { column: 0, row: 0 }).schedule).toEqual(
+      validSchedule,
+    );
+    expect(
+      moveBlock(model, "source", { column: 0, row: 0 }).schedule,
+    ).toEqual(validSchedule);
+    const deleted = deleteBlock(model, "assembler");
+    expect(
+      restoreBlock(
+        deleted,
+        model.blocks[1],
+        model.wires.filter(
+          (wire) => wire.from === "assembler" || wire.to === "assembler",
+        ),
+        1,
+      ).schedule,
+    ).toEqual(validSchedule);
   });
 });

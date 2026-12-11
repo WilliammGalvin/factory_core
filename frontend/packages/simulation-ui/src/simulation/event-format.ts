@@ -114,6 +114,14 @@ export function formatEvent(event: SimulationEvent): FormattedEvent {
         tone: "bad",
       };
     }
+    case "day_snapshot": {
+      const { buffers, resources, jobs } = event.payload;
+      return {
+        title: "Day snapshot",
+        summary: `Day ${event.time} snapshot — ${plural(buffers.length, "buffer")}, ${plural(resources.length, "resource")}, ${plural(jobs.length, "job")}`,
+        tone: "neutral",
+      };
+    }
   }
 }
 
