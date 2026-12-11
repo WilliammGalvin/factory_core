@@ -11,11 +11,17 @@ import {
   STATUS_PRESENTATION,
   buildDayIndex,
   createGrid,
+  deriveBufferFill,
   deriveDayGridState,
+  deriveJobMarkerDescriptors,
+  deriveUnresolvedReferences,
+  getBlockDayAggregate,
   getBlockType,
+  getDayAggregates,
   getGridPosition,
   getSnapshotAtDay,
   positionToPoint,
+  resolveBlockReference,
   SimulationState,
   type GridPosition,
   type GridPoint,
@@ -23,7 +29,16 @@ import {
   type SimulationModel,
   type StatusPresentationKey,
 } from "@orbit/sim-view";
-import { Info, Maximize, Minimize, Trash2, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Info,
+  Maximize,
+  Minimize,
+  PackageMinus,
+  Recycle,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   Tooltip,
   TooltipContent,
@@ -112,6 +127,22 @@ interface Workpiece {
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 3;
 const ZOOM_STEP = 1.15;
+const MARKER_COLUMNS = 5;
+const MARKER_SPACING = 13;
+
+/**
+ * Offset for the nth WIP marker at one block. Markers wrap into rows
+ * instead of cycling five positions, so every job in a multi-job block
+ * keeps a distinct slot no matter how many jobs there are.
+ */
+function getMarkerOffset(slot: number) {
+  const row = Math.floor(slot / MARKER_COLUMNS);
+  const column = slot % MARKER_COLUMNS;
+  return {
+    x: (column - (MARKER_COLUMNS - 1) / 2) * MARKER_SPACING,
+    y: 18 + row * MARKER_SPACING,
+  };
+}
 
 function getArrowHead(from: GridPoint, to: GridPoint) {
   const dx = to.x - from.x;
@@ -194,9 +225,7 @@ export function SimulationGrid({
     : undefined;
   const machineStates = new Map<string, MachineState>();
   const resolveBlock = (reference: string) =>
-    model.blocks.find(
-      (block) => block.id === reference || block.config.name === reference,
-    );
+    resolveBlockReference(reference, model.blocks);
   // Snapshot path: when the stream carries day_snapshots, state comes from
   // the snapshot at the current day instead of replaying events. Streams
   // without snapshots (demo) keep the legacy replay-from-scratch below.
@@ -208,6 +237,17 @@ export function SimulationGrid({
   const snapshotGridState = hasDaySnapshots
     ? deriveDayGridState(daySnapshot, model.blocks)
     : null;
+  // KTD8: intraday events are current-day badges only. They never feed
+  // buffer levels, stacks, or machine state, which stay snapshot-driven.
+  const dayAggregates = hasDaySnapshots
+    ? getDayAggregates(playbackEvents, model.blocks)
+    : undefined;
+  const jobMarkerDescriptors = hasDaySnapshots
+    ? deriveJobMarkerDescriptors(daySnapshot, model.blocks)
+    : [];
+  const unresolvedReferences = hasDaySnapshots
+    ? deriveUnresolvedReferences(daySnapshot, model.blocks)
+    : [];
   if (snapshotGridState) {
     for (const [blockId, machineState] of snapshotGridState.machineStates) {
       machineStates.set(blockId, machineState);
@@ -944,8 +984,39 @@ export function SimulationGrid({
         const machineState = machineStates.get(block.id) ?? "idle";
         const snapshotBuffers =
           snapshotGridState?.buffersByBlock.get(block.id) ?? [];
-        const snapshotJobs =
-          snapshotGridState?.jobsByBlock.get(block.id) ?? [];
+        const bufferFills = snapshotBuffers.map((buffer) =>
+          deriveBufferFill(buffer, block),
+        );
+        const bufferLevel = bufferFills.reduce(
+          (total, fill) => total + fill.level,
+          0,
+        );
+        const blockJobMarkers = jobMarkerDescriptors.filter(
+          (descriptor) => descriptor.blockId === block.id,
+        );
+        const blockAggregate = dayAggregates
+          ? getBlockDayAggregate(dayAggregates, playbackTime, block.id)
+          : undefined;
+        const stockOutCount = blockAggregate?.stockOutCount ?? 0;
+        const shortfallSum = blockAggregate?.shortfallSum ?? 0;
+        const scrapCount = blockAggregate?.scrapCount ?? 0;
+        const goodCount = blockAggregate?.goodCount ?? 0;
+        const blockAria = [
+          `${block.config.name}, ${machineState}`,
+          snapshotBuffers.length > 0
+            ? `${bufferLevel} ${bufferLevel === 1 ? "unit" : "units"} buffered`
+            : null,
+          blockJobMarkers.length > 0
+            ? `${blockJobMarkers.length} ${blockJobMarkers.length === 1 ? "job" : "jobs"} here`
+            : null,
+          stockOutCount > 0
+            ? `${stockOutCount} stock-outs, ${shortfallSum} short`
+            : null,
+          scrapCount > 0 ? `${scrapCount} scrap, ${goodCount} good` : null,
+          `at column ${block.column + 1}, row ${block.row + 1}`,
+        ]
+          .filter((part): part is string => part !== null)
+          .join(", ");
         // Status is never color-alone: the shared presentation map gives
         // every state a glyph (badge on the face) plus a label (tooltip,
         // and the existing machineState text in aria-label). Idle keeps
@@ -1022,8 +1093,16 @@ export function SimulationGrid({
                 data-simulation-block
                 data-block-id={block.id}
                 data-resource-state={machineState}
+                data-buffer-level={
+                  snapshotBuffers.length > 0 ? bufferLevel : undefined
+                }
+                data-job-count={
+                  blockJobMarkers.length > 0
+                    ? blockJobMarkers.length
+                    : undefined
+                }
                 type="button"
-                aria-label={`${block.config.name}, ${machineState}, at column ${block.column + 1}, row ${block.row + 1}`}
+                aria-label={blockAria}
                 onClick={(event) => {
                   event.stopPropagation();
                   onSelectBlock(block.id);
@@ -1054,7 +1133,43 @@ export function SimulationGrid({
                 }}
                 className={`pointer-events-auto absolute z-[1] flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border-2 text-[10px] font-semibold shadow-sm transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-text-primary)] ${interactive ? "cursor-grab active:cursor-grabbing" : ""} ${dragPreview?.blockId === block.id ? "scale-125 opacity-80" : ""}`}
               >
-                {String(index + 1).padStart(2, "0")}
+                {snapshotBuffers.length > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-0.5 top-0 text-[6px] leading-none opacity-70"
+                  >
+                    {String(index + 1).padStart(2, "0")}
+                  </span>
+                )}
+                <span className="tabular-nums text-[9px] leading-none">
+                  {snapshotBuffers.length > 0
+                    ? bufferLevel
+                    : String(index + 1).padStart(2, "0")}
+                </span>
+                {bufferFills.map((fill, fillIndex) =>
+                  fill.percent === undefined ? null : (
+                    <span
+                      key={`${fill.buffer}|${fill.item}|${fillIndex}`}
+                      aria-hidden="true"
+                      data-buffer-fill={fill.percent}
+                      className="pointer-events-none absolute inset-x-1 h-[2px] overflow-hidden rounded-full bg-[var(--sim-surface-hover)]"
+                      style={{ bottom: `${1 + fillIndex * 3}px` }}
+                    >
+                      <span
+                        className="block h-full rounded-full bg-[var(--sim-accent)]"
+                        style={{ width: `${fill.percent}%` }}
+                      />
+                    </span>
+                  ),
+                )}
+                {blockJobMarkers.length > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -left-1.5 -top-1.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full border border-[var(--sim-panel-bg)] bg-[var(--sim-accent)] px-0.5 text-[8px] font-bold leading-none text-white shadow-sm"
+                  >
+                    {blockJobMarkers.length}
+                  </span>
+                )}
                 <span
                   aria-hidden="true"
                   data-status-glyph={statusKey}
@@ -1063,6 +1178,32 @@ export function SimulationGrid({
                 >
                   {presentation.glyph}
                 </span>
+                {(stockOutCount > 0 || scrapCount > 0) && (
+                  <span className="pointer-events-none absolute bottom-full left-1/2 mb-1 flex -translate-x-1/2 items-center gap-0.5">
+                    {stockOutCount > 0 && (
+                      <span
+                        role="img"
+                        aria-label={`${stockOutCount} stock-outs today, ${shortfallSum} ${shortfallSum === 1 ? "unit" : "units"} short`}
+                        title={`${stockOutCount} stock-outs today, ${shortfallSum} ${shortfallSum === 1 ? "unit" : "units"} short`}
+                        className="flex h-3.5 items-center gap-0.5 rounded-full border border-[var(--sim-status-warning)] bg-[var(--sim-status-warning-bg)] px-1 text-[8px] font-bold leading-none text-[var(--sim-status-warning-text)]"
+                      >
+                        <PackageMinus aria-hidden="true" size={8} />
+                        {stockOutCount}
+                      </span>
+                    )}
+                    {scrapCount > 0 && (
+                      <span
+                        role="img"
+                        aria-label={`${scrapCount} scrap today, ${goodCount} good`}
+                        title={`${scrapCount} scrap today, ${goodCount} good`}
+                        className="flex h-3.5 items-center gap-0.5 rounded-full border border-[var(--sim-status-error)] bg-[var(--sim-status-error-bg)] px-1 text-[8px] font-bold leading-none text-[var(--sim-status-error-text)]"
+                      >
+                        <Recycle aria-hidden="true" size={8} />
+                        {scrapCount}
+                      </span>
+                    )}
+                  </span>
+                )}
               </button>
             </TooltipTrigger>
             <TooltipContent side="right">
@@ -1076,20 +1217,45 @@ export function SimulationGrid({
               <p className="text-neutral-300">
                 Grid position {block.column + 1}, {block.row + 1}
               </p>
-              {snapshotBuffers.map((buffer) => (
+              {bufferFills.map((fill) => (
                 <p
-                  key={`${buffer.buffer}|${buffer.item}`}
+                  key={`${fill.buffer}|${fill.item}`}
                   className="text-neutral-300"
                 >
-                  {buffer.buffer}: {buffer.item} × {buffer.quantity}
+                  {fill.buffer}: {fill.item} × {fill.level}
+                  {fill.capacity === undefined
+                    ? " (synthesized buffer, level only)"
+                    : ` / ${fill.capacity} (${Math.round(fill.percent ?? 0)}%)`}
                 </p>
               ))}
-              {snapshotJobs.length > 0 && (
+              {stockOutCount > 0 && (
                 <p className="text-neutral-300">
-                  {snapshotJobs.length}{" "}
-                  {snapshotJobs.length === 1 ? "job" : "jobs"} here:{" "}
-                  {snapshotJobs.map((job) => job.job).join(", ")}
+                  <AlertTriangle aria-hidden="true" size={10} /> Stock-outs
+                  today: {stockOutCount} ({shortfallSum}{" "}
+                  {shortfallSum === 1 ? "unit" : "units"} short)
                 </p>
+              )}
+              {scrapCount > 0 && (
+                <p className="text-neutral-300">
+                  <Recycle aria-hidden="true" size={10} /> Scrap today:{" "}
+                  {scrapCount} ({goodCount} good)
+                </p>
+              )}
+              {blockJobMarkers.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-neutral-300">
+                    {blockJobMarkers.length}{" "}
+                    {blockJobMarkers.length === 1 ? "job" : "jobs"} here:
+                  </p>
+                  {blockJobMarkers.map((descriptor) => (
+                    <p
+                      key={`${descriptor.job}|${descriptor.slot}`}
+                      className="text-neutral-300"
+                    >
+                      {descriptor.label}
+                    </p>
+                  ))}
+                </div>
               )}
               {interactive && (
                 <p className="mt-1 border-t border-neutral-700 pt-1 text-neutral-300">
@@ -1134,52 +1300,55 @@ export function SimulationGrid({
           W
         </div>
       )}
-      {snapshotGridState?.markers.flatMap((marker, markerIndex) => {
-        if (!marker.blockId) {
-          return [];
+      {jobMarkerDescriptors.map((descriptor, markerIndex) => {
+        if (!descriptor.blockId) {
+          return null;
         }
         const block = model.blocks.find(
-          (candidate) => candidate.id === marker.blockId,
+          (candidate) => candidate.id === descriptor.blockId,
         );
         if (!block) {
-          return [];
+          return null;
         }
         const point = positionToPoint(block, GRID);
-        const jobsAtBlock =
-          snapshotGridState.jobsByBlock.get(block.id) ?? [];
-        const indexAtBlock = Math.max(0, jobsAtBlock.indexOf(marker.job));
-        const offsets = [
-          [0, 0],
-          [10, -8],
-          [-10, 8],
-          [10, 8],
-          [-10, -8],
-        ] as const;
-        const [offsetX, offsetY] =
-          offsets[indexAtBlock % offsets.length] ?? offsets[0];
-        return [
-          <div
-            key={`${marker.job.job}|${marker.location}|${markerIndex}`}
-            aria-label={`Job ${marker.job.job} at ${block.config.name}${
-              jobsAtBlock.length > 1
-                ? ` (${jobsAtBlock.length} jobs at this block)`
-                : ""
-            }`}
-            data-simulation-job-marker
-            className="pointer-events-none absolute z-20 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-[var(--sim-panel-bg)] bg-[var(--sim-accent)] text-[9px] font-bold text-white shadow-lg"
-            style={{
-              left: `${400 + point.x + offsetX}px`,
-              top: `${300 + point.y + offsetY}px`,
-            }}
-          >
-            W
-            {jobsAtBlock.length > 1 && (
-              <span className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full border border-[var(--sim-panel-bg)] bg-[var(--sim-status-warning)] px-0.5 text-[9px] font-bold text-white">
-                {jobsAtBlock.length}
-              </span>
-            )}
-          </div>,
-        ];
+        const offset = getMarkerOffset(descriptor.slot);
+        return (
+          <Tooltip key={`${descriptor.job}|${descriptor.location}|${markerIndex}`}>
+            <TooltipTrigger asChild>
+              <div
+                aria-label={descriptor.label}
+                data-simulation-job-marker
+                data-job-id={descriptor.job}
+                data-order={descriptor.order}
+                data-next-step={descriptor.nextStep ?? ""}
+                data-quantity={descriptor.quantity}
+                data-marker-slot={descriptor.slot}
+                className="pointer-events-auto absolute z-20 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 cursor-help items-center justify-center rounded-full border-2 border-[var(--sim-panel-bg)] bg-[var(--sim-accent)] text-[9px] font-bold text-white shadow-lg"
+                style={{
+                  left: `${400 + point.x + offset.x}px`,
+                  top: `${300 + point.y + offset.y}px`,
+                }}
+              >
+                W
+              </div>
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              <p className="font-medium">{descriptor.job}</p>
+              <p className="text-neutral-300">
+                Order {descriptor.orderLabel}
+              </p>
+              {descriptor.nextStep && (
+                <p className="text-neutral-300">
+                  Next step {descriptor.nextStep}
+                </p>
+              )}
+              <p className="text-neutral-300">
+                Quantity {descriptor.quantity}
+              </p>
+              <p className="text-neutral-300">At {block.config.name}</p>
+            </TooltipContent>
+          </Tooltip>
+        );
       })}
       </div>
 
@@ -1202,6 +1371,46 @@ export function SimulationGrid({
           <TooltipContent side="bottom">Grid instructions</TooltipContent>
         </Tooltip>
       </div>
+      {unresolvedReferences.length > 0 && (
+        <div
+          onClick={(event) => event.stopPropagation()}
+          onPointerDown={(event) => event.stopPropagation()}
+          className="absolute bottom-3 left-3 z-10 rounded-lg border border-[var(--sim-status-warning)] bg-[var(--sim-status-warning-bg)] p-1 shadow-sm"
+        >
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                data-unresolved-references={unresolvedReferences.length}
+                aria-label={`${unresolvedReferences.length} unresolved snapshot ${
+                  unresolvedReferences.length === 1 ? "reference" : "references"
+                }: ${unresolvedReferences
+                  .map((reference) => reference.label)
+                  .join(", ")}`}
+                className="flex h-7 items-center gap-1.5 rounded px-1.5 text-[11px] font-medium text-[var(--sim-status-warning-text)] hover:bg-[var(--sim-surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-accent)]"
+              >
+                <AlertTriangle aria-hidden="true" size={14} />
+                {unresolvedReferences.length} unresolved
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right">
+              <p className="font-medium">Outside the current model</p>
+              {unresolvedReferences.map((reference, referenceIndex) => (
+                <p
+                  key={`${reference.kind}|${reference.reference}|${reference.label}|${referenceIndex}`}
+                  className="text-neutral-300"
+                >
+                  {reference.kind === "job" ? "Job" : "Resource"}{" "}
+                  {reference.label}
+                  {reference.label === reference.reference
+                    ? ""
+                    : ` — ${reference.reference}`}
+                </p>
+              ))}
+            </TooltipContent>
+          </Tooltip>
+        </div>
+      )}
       <dialog
         ref={instructionsDialogRef}
         aria-labelledby="grid-instructions-title"

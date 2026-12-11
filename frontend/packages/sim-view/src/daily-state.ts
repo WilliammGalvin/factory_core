@@ -43,7 +43,19 @@ export type StacksOverTime = Map<string, StackPoint[]>;
 export interface SnapshotBlockRef {
   id: string;
   name?: string;
-  config?: { name?: string };
+  config?: {
+    name?: string;
+    /**
+     * Model parts, used to resolve buffer capacity on the grid face. The
+     * minimal shape keeps this module independent of the editor model while
+     * staying structurally compatible with `SimulationBlock`.
+     */
+    parts?: readonly {
+      type: string;
+      item?: string;
+      capacity?: number;
+    }[];
+  };
 }
 
 export type SnapshotMachineState = "idle" | "working" | "failed" | "offline";
@@ -355,28 +367,33 @@ function blockLabel(block: SnapshotBlockRef): string | undefined {
 }
 
 /**
- * Resolve a snapshot reference (resource, buffer, or job location) to a
- * block id. Matches by exact block id, then exact block name, then by
- * compiled prefix: `"<block>/buffer"`, `"<block>/resource"`,
- * `"<block>/in"`, `"<block>/out"`, `"<block>/pending"` etc. resolve to
- * the owning block (longest matching label wins).
+ * Resolve a snapshot/event reference (resource, buffer, step, or job
+ * location) to its block. Matches by exact block id, then exact block
+ * name (first match wins, preserving the grid's historical duplicate-name
+ * behaviour), then by compiled prefix: `"<block>/buffer"`,
+ * `"<block>/resource"`, `"<block>/step"`, `"<block>/in"`,
+ * `"<block>/out"`, `"<block>/pending"` etc. resolve to the owning block
+ * (longest matching label wins).
+ *
+ * This is the single resolver shared by snapshot derivation, legacy demo
+ * event resolution, and day aggregates.
  */
-export function resolveSnapshotBlockId(
+export function resolveBlockReference<T extends SnapshotBlockRef>(
   reference: string,
-  blocks: readonly SnapshotBlockRef[],
-): string | undefined {
+  blocks: readonly T[],
+): T | undefined {
   if (!reference) {
     return undefined;
   }
   const byId = blocks.find((block) => block.id === reference);
   if (byId) {
-    return byId.id;
+    return byId;
   }
   const byName = blocks.find((block) => blockLabel(block) === reference);
   if (byName) {
-    return byName.id;
+    return byName;
   }
-  let best: { id: string; length: number } | undefined;
+  let best: { block: T; length: number } | undefined;
   for (const block of blocks) {
     for (const label of [block.id, blockLabel(block)]) {
       if (
@@ -384,11 +401,352 @@ export function resolveSnapshotBlockId(
         reference.startsWith(`${label}/`) &&
         (!best || label.length > best.length)
       ) {
-        best = { id: block.id, length: label.length };
+        best = { block, length: label.length };
       }
     }
   }
-  return best?.id;
+  return best?.block;
+}
+
+/** Block id for a snapshot/event reference; see {@link resolveBlockReference}. */
+export function resolveSnapshotBlockId(
+  reference: string,
+  blocks: readonly SnapshotBlockRef[],
+): string | undefined {
+  return resolveBlockReference(reference, blocks)?.id;
+}
+
+/**
+ * Per-block, per-day event aggregate. Every field is a count/sum over the
+ * intraday events of exactly one day. These are badges only: snapshot
+ * payloads remain the sole source of grid state (KTD8), so nothing here is
+ * folded into buffer levels, stacks, or machine status.
+ */
+export interface BlockDayAggregate {
+  /** Number of `stock_out` events for the block. */
+  stockOutCount: number;
+  /** Sum of `shortfall` across the block's stock-out events. */
+  shortfallSum: number;
+  /** Sum of `scrap` from the block's `step_finished` events. */
+  scrapCount: number;
+  /** Sum of `good` from the block's `step_finished` events. */
+  goodCount: number;
+  /** Number of `resource_shift` transitions for the block. */
+  shiftTransitions: number;
+  /** Number of `resource_failed` events for the block. */
+  failedCount: number;
+}
+
+/** Aggregates for one day, keyed by resolved block id. */
+export type DayBlockAggregates = Map<string, BlockDayAggregate>;
+
+/** All day-scoped event aggregates for a stream, keyed by floored day. */
+export interface DayAggregates {
+  byDay: Map<number, DayBlockAggregates>;
+}
+
+const aggregatesByEvents = new WeakMap<
+  readonly SimulationEvent[],
+  WeakMap<readonly SnapshotBlockRef[], DayAggregates>
+>();
+
+function emptyBlockDayAggregate(): BlockDayAggregate {
+  return {
+    stockOutCount: 0,
+    shortfallSum: 0,
+    scrapCount: 0,
+    goodCount: 0,
+    shiftTransitions: 0,
+    failedCount: 0,
+  };
+}
+
+function aggregateBucket(
+  aggregates: DayAggregates,
+  day: number,
+): DayBlockAggregates {
+  const existing = aggregates.byDay.get(day);
+  if (existing) {
+    return existing;
+  }
+  const bucket: DayBlockAggregates = new Map();
+  aggregates.byDay.set(day, bucket);
+  return bucket;
+}
+
+function blockAggregate(
+  bucket: DayBlockAggregates,
+  blockId: string,
+): BlockDayAggregate {
+  const existing = bucket.get(blockId);
+  if (existing) {
+    return existing;
+  }
+  const aggregate = emptyBlockDayAggregate();
+  bucket.set(blockId, aggregate);
+  return aggregate;
+}
+
+/**
+ * Aggregate intraday events into day-scoped, per-block counts. Event time
+ * is floored to its day. References are resolved with
+ * {@link resolveBlockReference}, so compiled ids (`"Cutter/resource"`,
+ * `"Cutter/step"`, `"Cutter/buffer"`, `"Cutter/in"`, `"Cutter/out"`) and
+ * plain block names both bind to the owning block. Unresolved references
+ * are ignored here; the snapshot unresolved-chip covers grid references.
+ *
+ * Memoized by events-array identity then blocks-array identity, matching
+ * {@link buildDayIndex}: playback ticks reuse one aggregate build instead
+ * of re-walking the stream. Arrays are treated as immutable.
+ */
+export function getDayAggregates(
+  events: readonly SimulationEvent[],
+  blocks: readonly SnapshotBlockRef[],
+): DayAggregates {
+  let byBlocks = aggregatesByEvents.get(events);
+  if (!byBlocks) {
+    byBlocks = new WeakMap();
+    aggregatesByEvents.set(events, byBlocks);
+  }
+  const cached = byBlocks.get(blocks);
+  if (cached) {
+    return cached;
+  }
+
+  const aggregates: DayAggregates = { byDay: new Map() };
+  for (const event of events) {
+    const day = Math.floor(event.time);
+    switch (event.type) {
+      case "stock_out": {
+        const block = resolveBlockReference(event.payload.buffer, blocks);
+        if (block) {
+          const aggregate = blockAggregate(aggregateBucket(aggregates, day), block.id);
+          aggregate.stockOutCount += 1;
+          aggregate.shortfallSum += event.payload.shortfall;
+        }
+        break;
+      }
+      case "step_finished": {
+        const block = resolveBlockReference(event.payload.resource, blocks);
+        if (block) {
+          const aggregate = blockAggregate(aggregateBucket(aggregates, day), block.id);
+          aggregate.scrapCount += event.payload.scrap;
+          aggregate.goodCount += event.payload.good;
+        }
+        break;
+      }
+      case "resource_shift": {
+        const block = resolveBlockReference(event.payload.resource, blocks);
+        if (block) {
+          blockAggregate(
+            aggregateBucket(aggregates, day),
+            block.id,
+          ).shiftTransitions += 1;
+        }
+        break;
+      }
+      case "resource_failed": {
+        const block = resolveBlockReference(event.payload.resource, blocks);
+        if (block) {
+          blockAggregate(aggregateBucket(aggregates, day), block.id).failedCount += 1;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  byBlocks.set(blocks, aggregates);
+  return aggregates;
+}
+
+/** Current-day aggregate for one block, or `undefined` when it has none. */
+export function getBlockDayAggregate(
+  aggregates: DayAggregates,
+  day: number,
+  blockId: string,
+): BlockDayAggregate | undefined {
+  return aggregates.byDay.get(Math.floor(day))?.get(blockId);
+}
+
+/**
+ * One WIP marker descriptor. Descriptors carry full job detail so the grid
+ * never has to re-derive tooltip text from raw snapshot jobs, and `slot`
+ * keeps markers for jobs at the same block visually distinct (wrapped by
+ * the grid into rows).
+ */
+export interface SnapshotJobDescriptor {
+  job: string;
+  /** Raw order id ("" for push-source jobs). */
+  order: string;
+  /** Display order: raw id, "push" for `push-*`, or "no order". */
+  orderLabel: string;
+  /** Raw next-step id, or null when the snapshot has none. */
+  nextStep: string | null;
+  quantity: number;
+  location: string;
+  /** Owning block id, absent when the location does not resolve. */
+  blockId?: string;
+  /** Index among this block's jobs, for marker offsets. */
+  slot: number;
+  /** True when the location does not match any block in the current model. */
+  unresolved: boolean;
+  /** Accessible detail line including job, order, next step, and quantity. */
+  label: string;
+}
+
+/** Display form of a snapshot order id (`push-<item>` -> "push"). */
+export function snapshotOrderLabel(order: string): string {
+  if (!order) {
+    return "no order";
+  }
+  return order.startsWith("push-") ? "push" : order;
+}
+
+function quantityLabel(quantity: number): string {
+  return `${quantity} ${quantity === 1 ? "unit" : "units"}`;
+}
+
+/**
+ * Derive one descriptor per snapshot job, resolved or not. Unresolved
+ * locations keep `unresolved: true` and no `blockId` so the grid can surface
+ * them in its warning chip instead of silently dropping them.
+ */
+export function deriveJobMarkerDescriptors(
+  payload: DaySnapshotPayload | undefined | null,
+  blocks: readonly SnapshotBlockRef[],
+): SnapshotJobDescriptor[] {
+  const descriptors: SnapshotJobDescriptor[] = [];
+  if (!payload) {
+    return descriptors;
+  }
+  const nextSlotByBlock = new Map<string, number>();
+  for (const job of payload.jobs) {
+    const block = resolveBlockReference(job.location, blocks);
+    const orderLabel = snapshotOrderLabel(job.order);
+    const nextStep = job.next_step.length > 0 ? job.next_step : null;
+    let slot = 0;
+    if (block) {
+      slot = nextSlotByBlock.get(block.id) ?? 0;
+      nextSlotByBlock.set(block.id, slot + 1);
+    }
+    const destination = block ? (blockLabel(block) ?? block.id) : job.location;
+    const detail = [
+      orderLabel,
+      nextStep ? `next step ${nextStep}` : null,
+      quantityLabel(job.quantity),
+    ]
+      .filter((part): part is string => part !== null)
+      .join(", ");
+    descriptors.push({
+      job: job.job,
+      order: job.order,
+      orderLabel,
+      nextStep,
+      quantity: job.quantity,
+      location: job.location,
+      blockId: block?.id,
+      slot,
+      unresolved: !block,
+      label: block
+        ? `Job ${job.job} at ${destination}: ${detail}`
+        : `Job ${job.job} has unresolved location ${job.location}: ${detail}`,
+    });
+  }
+  return descriptors;
+}
+
+export type UnresolvedReferenceKind = "job" | "resource";
+
+export interface UnresolvedReference {
+  kind: UnresolvedReferenceKind;
+  /** Raw snapshot reference that did not match a block. */
+  reference: string;
+  /** Short display label: the job id, or the resource reference. */
+  label: string;
+}
+
+/**
+ * Snapshot references the current model cannot place. The grid renders
+ * these as a warning chip (count + names in its tooltip) rather than
+ * dropping them silently.
+ */
+export function deriveUnresolvedReferences(
+  payload: DaySnapshotPayload | undefined | null,
+  blocks: readonly SnapshotBlockRef[],
+): UnresolvedReference[] {
+  const unresolved: UnresolvedReference[] = [];
+  if (!payload) {
+    return unresolved;
+  }
+  for (const job of payload.jobs) {
+    if (!resolveBlockReference(job.location, blocks)) {
+      unresolved.push({ kind: "job", reference: job.location, label: job.job });
+    }
+  }
+  for (const resource of payload.resources) {
+    if (!resolveBlockReference(resource.resource, blocks)) {
+      unresolved.push({
+        kind: "resource",
+        reference: resource.resource,
+        label: resource.resource,
+      });
+    }
+  }
+  return unresolved;
+}
+
+/**
+ * Capacity for a block's buffer part holding `item`, when the model has
+ * one. Synthesized snapshot buffers (`"<block>/in"`, `"<block>/out"`) have
+ * no model buffer part and therefore no capacity.
+ */
+export function resolveBufferCapacity(
+  block: SnapshotBlockRef | undefined | null,
+  item: string,
+): number | undefined {
+  const parts = block?.config?.parts;
+  if (!parts) {
+    return undefined;
+  }
+  const part = parts.find(
+    (candidate) => candidate.type === "buffer" && candidate.item === item,
+  );
+  return part?.capacity !== undefined &&
+    Number.isFinite(part.capacity) &&
+    part.capacity > 0
+    ? part.capacity
+    : undefined;
+}
+
+/**
+ * Grid face fill data for one snapshot buffer. `percent` is clamped to
+ * 0..100 and is absent when capacity is unknown (level-only display).
+ */
+export interface BufferFill {
+  buffer: string;
+  item: string;
+  level: number;
+  capacity?: number;
+  percent?: number;
+}
+
+export function deriveBufferFill(
+  buffer: DaySnapshotBuffer,
+  block?: SnapshotBlockRef | null,
+): BufferFill {
+  const capacity = resolveBufferCapacity(block, buffer.item);
+  return {
+    buffer: buffer.buffer,
+    item: buffer.item,
+    level: buffer.quantity,
+    capacity,
+    percent:
+      capacity === undefined
+        ? undefined
+        : Math.min(100, Math.max(0, (buffer.quantity / capacity) * 100)),
+  };
 }
 
 export function snapshotStatusToMachineState(

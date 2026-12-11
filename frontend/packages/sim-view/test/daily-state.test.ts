@@ -3,11 +3,17 @@ import {
   STATUS_PRESENTATION,
   buildDayIndex,
   buildStackPanels,
+  deriveBufferFill,
   deriveDailyStateForBlock,
   deriveDayGridState,
+  deriveJobMarkerDescriptors,
+  deriveUnresolvedReferences,
+  getBlockDayAggregate,
+  getDayAggregates,
   getDayTicks,
   getSnapshotAtDay,
   getStacksOverTime,
+  resolveBlockReference,
   resolveSnapshotBlockId,
   resolveSnapshotDay,
 } from "../src/daily-state";
@@ -329,6 +335,281 @@ describe("buildStackPanels (small multiples)", () => {
     expect(buildStackPanels(stacks).every((panel) => panel.capacity === undefined)).toBe(
       true,
     );
+  });
+});
+
+const aggregateBlocks = [
+  { id: "assembler", config: { name: "Assembler" } },
+  { id: "press", config: { name: "Press" } },
+];
+
+const aggregateEvents: SimulationEvent[] = [
+  {
+    seq: 0,
+    time: 3,
+    type: "stock_out",
+    payload: { buffer: "assembler/buffer", item: "plate", shortfall: 2 },
+  },
+  {
+    seq: 1,
+    time: 3,
+    type: "stock_out",
+    payload: { buffer: "Assembler", item: "plate", shortfall: 3 },
+  },
+  {
+    seq: 2,
+    time: 3,
+    type: "step_finished",
+    payload: {
+      job: "j1",
+      step: "assembler/step",
+      resource: "assembler/resource",
+      good: 5,
+      scrap: 1,
+    },
+  },
+  {
+    seq: 3,
+    time: 4,
+    type: "resource_shift",
+    payload: { resource: "Press", on_shift: false },
+  },
+  {
+    seq: 4,
+    time: 4,
+    type: "resource_failed",
+    payload: { resource: "press/resource" },
+  },
+  {
+    seq: 5,
+    time: 4,
+    type: "step_finished",
+    payload: {
+      job: "j2",
+      step: "press/step",
+      resource: "Press",
+      good: 2,
+      scrap: 4,
+    },
+  },
+  {
+    seq: 6,
+    time: 5,
+    type: "stock_out",
+    payload: { buffer: "assembler/in", item: "plate", shortfall: 7 },
+  },
+];
+
+describe("day aggregates", () => {
+  it("counts stock-outs, scrap, shifts, and failures per day and block", () => {
+    const aggregates = getDayAggregates(aggregateEvents, aggregateBlocks);
+
+    expect(aggregates.byDay.get(3)?.get("assembler")).toEqual({
+      stockOutCount: 2,
+      shortfallSum: 5,
+      scrapCount: 1,
+      goodCount: 5,
+      shiftTransitions: 0,
+      failedCount: 0,
+    });
+    expect(aggregates.byDay.get(4)?.get("press")).toEqual({
+      stockOutCount: 0,
+      shortfallSum: 0,
+      scrapCount: 4,
+      goodCount: 2,
+      shiftTransitions: 1,
+      failedCount: 1,
+    });
+    // One event per day keeps later days isolated (no forward-fill).
+    expect(getBlockDayAggregate(aggregates, 5, "assembler")).toMatchObject({
+      stockOutCount: 1,
+      shortfallSum: 7,
+    });
+    expect(getBlockDayAggregate(aggregates, 5, "press")).toBeUndefined();
+  });
+
+  it("resolves compiled ids and block-name references to the same block", () => {
+    expect(resolveBlockReference("assembler/resource", aggregateBlocks)?.id).toBe(
+      "assembler",
+    );
+    expect(resolveBlockReference("assembler/step", aggregateBlocks)?.id).toBe(
+      "assembler",
+    );
+    expect(resolveBlockReference("assembler/buffer", aggregateBlocks)?.id).toBe(
+      "assembler",
+    );
+    expect(resolveBlockReference("assembler/in", aggregateBlocks)?.id).toBe(
+      "assembler",
+    );
+    expect(resolveBlockReference("Assembler", aggregateBlocks)?.id).toBe(
+      "assembler",
+    );
+    expect(resolveBlockReference("unknown/out", aggregateBlocks)).toBeUndefined();
+  });
+
+  it("memoizes by events and blocks identity", () => {
+    const first = getDayAggregates(aggregateEvents, aggregateBlocks);
+    expect(getDayAggregates(aggregateEvents, aggregateBlocks)).toBe(first);
+  });
+
+  it("derives per-job markers with full order detail and distinct slots", () => {
+    const payload = snapshot({
+      jobs: [
+        {
+          job: "job-1",
+          order: "o1",
+          next_step: "step-2",
+          location: "assembler/buffer",
+          quantity: 2,
+        },
+        {
+          job: "job-2",
+          order: "o2",
+          next_step: "",
+          location: "Assembler",
+          quantity: 3,
+        },
+        {
+          job: "job-3",
+          order: "push-widget",
+          next_step: "",
+          location: "ghost/buffer",
+          quantity: 1,
+        },
+      ],
+    });
+    const descriptors = deriveJobMarkerDescriptors(payload, aggregateBlocks);
+
+    expect(
+      descriptors.map((descriptor) => ({
+        job: descriptor.job,
+        order: descriptor.order,
+        orderLabel: descriptor.orderLabel,
+        nextStep: descriptor.nextStep,
+        quantity: descriptor.quantity,
+        blockId: descriptor.blockId,
+        slot: descriptor.slot,
+        unresolved: descriptor.unresolved,
+      })),
+    ).toEqual([
+      {
+        job: "job-1",
+        order: "o1",
+        orderLabel: "o1",
+        nextStep: "step-2",
+        quantity: 2,
+        blockId: "assembler",
+        slot: 0,
+        unresolved: false,
+      },
+      {
+        job: "job-2",
+        order: "o2",
+        orderLabel: "o2",
+        nextStep: null,
+        quantity: 3,
+        blockId: "assembler",
+        slot: 1,
+        unresolved: false,
+      },
+      {
+        job: "job-3",
+        order: "push-widget",
+        orderLabel: "push",
+        nextStep: null,
+        quantity: 1,
+        blockId: undefined,
+        slot: 0,
+        unresolved: true,
+      },
+    ]);
+    expect(descriptors[0].label).toContain("next step step-2");
+    expect(descriptors[0].label).toContain("2 units");
+    expect(descriptors[2].label).toContain("unresolved location ghost/buffer");
+  });
+
+  it("keeps unresolved jobs and resources as warning descriptors", () => {
+    const payload = snapshot({
+      resources: [
+        { resource: "ghost/resource", status: "idle", current_job: null },
+        { resource: "assembler/resource", status: "busy", current_job: "job-1" },
+      ],
+      jobs: [
+        {
+          job: "job-3",
+          order: "",
+          next_step: "",
+          location: "ghost/buffer",
+          quantity: 1,
+        },
+      ],
+    });
+    expect(deriveUnresolvedReferences(payload, aggregateBlocks)).toEqual([
+      { kind: "job", reference: "ghost/buffer", label: "job-3" },
+      { kind: "resource", reference: "ghost/resource", label: "ghost/resource" },
+    ]);
+    expect(deriveUnresolvedReferences(undefined, aggregateBlocks)).toEqual([]);
+  });
+});
+
+describe("buffer fill derivation", () => {
+  const bufferBlock = {
+    id: "store",
+    config: {
+      name: "Store",
+      parts: [{ type: "buffer", item: "plate", capacity: 10 }],
+    },
+  };
+  const synthesizedBlock = {
+    id: "source",
+    config: {
+      name: "Source",
+      parts: [
+        {
+          type: "source",
+          item: "plate",
+          quantityPerCycle: 1,
+          intervalTicks: 1,
+        },
+      ],
+    },
+  };
+
+  it("computes a clamped fill percent when capacity is known", () => {
+    expect(
+      deriveBufferFill(
+        { buffer: "store/buffer", item: "plate", quantity: 4 },
+        bufferBlock,
+      ),
+    ).toEqual({
+      buffer: "store/buffer",
+      item: "plate",
+      level: 4,
+      capacity: 10,
+      percent: 40,
+    });
+    expect(
+      deriveBufferFill(
+        { buffer: "store/buffer", item: "plate", quantity: 25 },
+        bufferBlock,
+      ).percent,
+    ).toBe(100);
+    expect(
+      deriveBufferFill(
+        { buffer: "store/buffer", item: "plate", quantity: -5 },
+        bufferBlock,
+      ).percent,
+    ).toBe(0);
+  });
+
+  it("keeps level only for synthesized buffers without a model capacity", () => {
+    const fill = deriveBufferFill(
+      { buffer: "source/out", item: "plate", quantity: 3 },
+      synthesizedBlock,
+    );
+    expect(fill.level).toBe(3);
+    expect(fill.capacity).toBeUndefined();
+    expect(fill.percent).toBeUndefined();
   });
 });
 
