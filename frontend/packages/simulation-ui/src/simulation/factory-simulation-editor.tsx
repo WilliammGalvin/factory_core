@@ -70,8 +70,24 @@ import {
   X,
 } from "lucide-react";
 
-const EDITOR_STORAGE_KEY = "factory-core.editor.v1";
-const EDITOR_SETTINGS_KEY = "factory-core.settings.v1";
+const DEFAULT_STORAGE_KEY_PREFIX = "factory-core";
+
+export interface EditorStorageAdapter {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+const defaultStorage: EditorStorageAdapter = {
+  getItem(key: string): string | null {
+    return window.localStorage.getItem(key);
+  },
+  setItem(key: string, value: string): void {
+    window.localStorage.setItem(key, value);
+  },
+};
+
+const defaultFetchFn: typeof fetch = (input, init) => fetch(input, init);
+
 const PART_TYPE_LABELS: Record<FactoryPart["type"], string> = {
   source: "Source",
   processor: "Processor",
@@ -111,10 +127,6 @@ function getApiBase(endpoint: string): string {
 function getHealthUrl(endpoint: string): string | undefined {
   const base = getApiBase(endpoint);
   return base ? `${base}/healthz` : undefined;
-}
-
-function withApiHint(endpoint: string, detail: string): string {
-  return `${detail} (endpoint: ${endpoint}). ${API_STARTUP_HINT}`;
 }
 
 function isBlockType(value: string): value is BlockType {
@@ -166,12 +178,26 @@ type EditorUndoAction =
 export interface FactorySimulationEditorProps {
   runEndpoint?: string;
   verifyEndpoint?: string;
+  storage?: EditorStorageAdapter;
+  storageKeyPrefix?: string;
+  fetchFn?: typeof fetch;
+  apiHint?: string;
 }
 
 export function FactorySimulationEditor({
   runEndpoint = "/api/v1/runs",
   verifyEndpoint = "/api/v1/verify",
+  storage = defaultStorage,
+  storageKeyPrefix = DEFAULT_STORAGE_KEY_PREFIX,
+  fetchFn = defaultFetchFn,
+  apiHint,
 }: FactorySimulationEditorProps) {
+  const editorStorageKey = `${storageKeyPrefix}.editor.v1`;
+  const editorSettingsKey = `${storageKeyPrefix}.settings.v1`;
+
+  function withApiHint(endpoint: string, detail: string): string {
+    return `${detail} (endpoint: ${endpoint}). ${apiHint ?? API_STARTUP_HINT}`;
+  }
   const [state, setState] = useState(SimulationState.Edit);
   const [model, setModel] = useState(createSimulationModel);
   const modelRef = useRef(model);
@@ -232,9 +258,10 @@ export function FactorySimulationEditor({
       ? deriveDailyStateForBlock(playbackSnapshot, inspectedBlock)
       : null;
 
+  // Mount-only load: uses the storage and key prefix from the first render.
   useEffect(() => {
     try {
-      const serialized = window.localStorage.getItem(EDITOR_STORAGE_KEY);
+      const serialized = storage.getItem(editorStorageKey);
       const saved = parseEditorStorage(serialized);
       if (saved) {
         modelRef.current = saved.model;
@@ -255,9 +282,7 @@ export function FactorySimulationEditor({
       setSaveMessage("Could not load the saved design from browser storage.");
     } finally {
       try {
-        const serializedSettings = window.localStorage.getItem(
-          EDITOR_SETTINGS_KEY,
-        );
+        const serializedSettings = storage.getItem(editorSettingsKey);
         if (serializedSettings) {
           const parsed: unknown = JSON.parse(serializedSettings);
           if (
@@ -294,7 +319,7 @@ export function FactorySimulationEditor({
       return;
     }
     let cancelled = false;
-    void fetch(healthUrl)
+    void fetchFn(healthUrl)
       .then((response) => {
         if (!cancelled && !response.ok) {
           setSaveMessage((previous) =>
@@ -319,7 +344,7 @@ export function FactorySimulationEditor({
     return () => {
       cancelled = true;
     };
-  }, [runEndpoint, verifyEndpoint]);
+  }, [runEndpoint, verifyEndpoint, fetchFn, apiHint]);
 
   useEffect(() => {
     if (!playback?.isPlaying) {
@@ -484,7 +509,7 @@ export function FactorySimulationEditor({
         setLoadingMessage("Verifying design…");
         let response: Response;
         try {
-          response = await fetch(verifyEndpoint, {
+          response = await fetchFn(verifyEndpoint, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ schematic: createSchematic(modelRef.current) }),
@@ -525,8 +550,8 @@ export function FactorySimulationEditor({
           throw new Error(detail);
         }
       }
-      window.localStorage.setItem(
-        EDITOR_STORAGE_KEY,
+      storage.setItem(
+        editorStorageKey,
         serializeEditorStorage({
           model: modelRef.current,
           templates: templatesRef.current,
@@ -613,8 +638,8 @@ export function FactorySimulationEditor({
 
   function updateSettings(nextSettings: EditorSettings) {
     try {
-      window.localStorage.setItem(
-        EDITOR_SETTINGS_KEY,
+      storage.setItem(
+        editorSettingsKey,
         JSON.stringify(nextSettings),
       );
       setSettings(nextSettings);
@@ -1146,7 +1171,7 @@ export function FactorySimulationEditor({
       const runRequest = createRunRequest(modelRef.current);
       let verifyResponse: Response;
       try {
-        verifyResponse = await fetch(verifyEndpoint, {
+        verifyResponse = await fetchFn(verifyEndpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ schematic: runRequest.schematic }),
@@ -1199,7 +1224,7 @@ export function FactorySimulationEditor({
 
       let response: Response;
       try {
-        response = await fetch(runEndpoint, {
+        response = await fetchFn(runEndpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(runRequest),
