@@ -506,6 +506,34 @@ describe("run_summary contract", () => {
 
     const stream = parseSimulationEventStream(JSON.stringify(event));
     expect(stream).toEqual([event]);
+
+    // The held Go validator also accepts empty KPI lists with zero totals.
+    const empty = {
+      ...event,
+      payload: {
+        kpis: {
+          windowStart: 0,
+          windowEnd: 5,
+          products: [],
+          resources: [],
+          buffers: [],
+          meanWip: 0,
+          ordersCompleted: 0,
+          ordersLate: 0,
+          stockoutEvents: 0,
+        },
+        meta: {
+          seed: 1,
+          horizonDays: 5,
+          warmupDays: 0,
+          eventsProcessed: 0,
+          modelHash: "0123456789abcdef",
+          scenarioHash: "fedcba9876543210",
+          libraryVersion: "1.0.0",
+        },
+      },
+    };
+    expect(isSimulationEvent(empty)).toBe(true);
   });
 
   it("keeps absent summaries valid (demo and pre-U8 backends)", () => {
@@ -542,6 +570,8 @@ describe("run_summary contract", () => {
         },
       },
       { ...base, kpis: { ...base.kpis, meanWip: -0.1 } },
+      { ...base, kpis: { ...base.kpis, windowStart: 9, windowEnd: 8 } },
+      { ...base, meta: { ...base.meta, horizonDays: 0 } },
       { ...base, meta: { ...base.meta, modelHash: "0123456789ABCDEF" } },
       { ...base, meta: { ...base.meta, warmupDays: 10 } },
       { ...base, meta: { ...base.meta, extra: true } },
