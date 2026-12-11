@@ -14,6 +14,7 @@ import {
   deleteBlockTemplate,
   deletePartTemplate,
   deriveDailyStateForBlock,
+  deriveResults,
   formatScheduleErrors,
   getBlockType,
   getScheduleErrors,
@@ -81,6 +82,7 @@ import { SimulationRunBar } from "./simulation-run-bar";
 import { SimulationGrid } from "./simulation-grid";
 import { SimulationModeControl } from "./simulation-mode-control";
 import { NewPartDialog, PartEditor } from "./part-editor";
+import { ResultsStrip } from "./results-strip";
 import {
   FlaskConical,
   Download,
@@ -800,14 +802,26 @@ export function FactorySimulationEditor({
     movingBlockId || hoveredBlockId
       ? undefined
       : model.wires.find((wire) => wire.id === selectedWireId);
+  // Running and Viewing share the same read-only playback wiring (U6/R14):
+  // Viewing used to gate every run derivation on Running, so it rendered an
+  // idle grid with no snapshots. Editing stays gated on Edit elsewhere.
+  const playbackVisible =
+    state === SimulationState.Running || state === SimulationState.Viewing;
   const playbackSnapshot =
-    state === SimulationState.Running && playback
+    playbackVisible && playback
       ? getSnapshotAtDay(playback.events, playback.currentTime)
       : undefined;
   const inspectedDailyState =
     inspectedBlock && playbackSnapshot
       ? deriveDailyStateForBlock(playbackSnapshot, inspectedBlock)
       : null;
+  // Client-derived results (U6). Memoized inside sim-view by events,
+  // schedule, and warmup identity, so playback ticks reuse one derivation.
+  const results = playback
+    ? deriveResults(playback.events, model.schedule, {
+        warmupDays: model.schedule?.warmupDays ?? 0,
+      })
+    : null;
   // Buffer capacities for the stacks chart capacity lines, keyed by
   // `${buffer}|${item}` from model buffer parts. Both block id and block
   // name are registered because snapshot buffer names are block names or
@@ -1717,6 +1731,9 @@ export function FactorySimulationEditor({
       ariaBusy={loadingMessage !== null}
       darkMode={settings.darkMode}
     >
+      {playbackVisible && results && playback && (
+        <ResultsStrip results={results} currentTime={playback.currentTime} />
+      )}
       <div
         onMouseLeave={clearInspectorHover}
         className={
@@ -1729,10 +1746,10 @@ export function FactorySimulationEditor({
           model={model}
           state={state}
           playbackEvents={
-            state === SimulationState.Running ? (playback?.events ?? []) : []
+            playbackVisible ? (playback?.events ?? []) : []
           }
           playbackTime={
-            state === SimulationState.Running ? (playback?.currentTime ?? 0) : 0
+            playbackVisible ? (playback?.currentTime ?? 0) : 0
           }
           pendingSourceId={pendingSourceId}
           movingBlockId={movingBlockId}
@@ -1844,12 +1861,13 @@ export function FactorySimulationEditor({
         )}
         </div>
       </div>
-      {state === SimulationState.Running ? (
+      {playbackVisible ? (
         playback ? (
           <SimulationRunBar
             playback={playback}
             source={runSource}
             capacities={bufferCapacities}
+            results={results}
             onPlaybackToggle={() =>
               setPlayback((current) =>
                 current

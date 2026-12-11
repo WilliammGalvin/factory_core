@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import {
   ChevronLeft,
   ChevronRight,
+  ClipboardList,
   List,
   Pause,
   Play,
@@ -19,11 +20,13 @@ import {
   getPlaybackStartTime,
   PLAYBACK_SPEEDS,
   resolveSnapshotDay,
+  type FactoryResults,
   type SimulationEvent,
   type SimulationPlaybackState,
   type SimulationRunSource,
 } from "@orbit/sim-view";
 import { EVENT_TONE_CLASSES, formatEvent } from "./event-format";
+import { ResultsBoard } from "./orders-board";
 
 // Library-level lazy boundary (U2/R27): the stacks chart is a heavy
 // auxiliary only needed when its dialog opens, so the initial editor
@@ -56,6 +59,8 @@ export interface SimulationRunBarProps {
   source?: SimulationRunSource | null;
   /** Buffer capacities keyed by `${buffer}|${item}`, forwarded to the stacks chart. */
   capacities?: ReadonlyMap<string, number>;
+  /** Client-derived run results (U6); enables the Results board dialog. */
+  results?: FactoryResults | null;
   onPlaybackToggle(): void;
   onPlaybackSeek(time: number): void;
   onPlaybackRestart(): void;
@@ -66,6 +71,7 @@ export function SimulationRunBar({
   playback,
   source,
   capacities,
+  results,
   onPlaybackToggle,
   onPlaybackSeek,
   onPlaybackRestart,
@@ -74,8 +80,10 @@ export function SimulationRunBar({
   const [eventView, setEventView] = useState<"formatted" | "raw">("formatted");
   const [eventsOpen, setEventsOpen] = useState(false);
   const [stacksOpen, setStacksOpen] = useState(false);
+  const [resultsOpen, setResultsOpen] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const stacksDialogRef = useRef<HTMLDivElement>(null);
+  const resultsDialogRef = useRef<HTMLDivElement>(null);
   const playedEvents = getPlayedEvents(playback);
   const playbackStart = getPlaybackStartTime(playback);
   const playbackEnd = getPlaybackEndTime(playback);
@@ -109,6 +117,12 @@ export function SimulationRunBar({
       stacksDialogRef.current?.focus();
     }
   }, [stacksOpen]);
+
+  useEffect(() => {
+    if (resultsOpen) {
+      resultsDialogRef.current?.focus();
+    }
+  }, [resultsOpen]);
 
   return (
     <>
@@ -257,9 +271,17 @@ export function SimulationRunBar({
               <span>Stacks</span>
             </button>
           </div>
-          <p className="text-center text-[11px] leading-snug text-[var(--sim-text-muted)]">
-            Full event details and payloads
-          </p>
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            disabled={!results}
+            onClick={() => setResultsOpen(true)}
+            title="Orders, scrap, utilization, and stock-outs"
+            className="inline-flex h-7 items-center justify-center gap-1.5 rounded-md border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-2 text-[11px] font-medium text-[var(--sim-text-secondary)] hover:bg-[var(--sim-surface-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <ClipboardList aria-hidden="true" size={13} />
+            <span>Results</span>
+          </button>
         </div>
       </section>
       {eventsOpen &&
@@ -468,6 +490,56 @@ export function SimulationRunBar({
                     source={source}
                   />
                 </Suspense>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+      {resultsOpen && results &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-[var(--sim-overlay-bg)] p-4 backdrop-blur-[1px]"
+            onClick={() => setResultsOpen(false)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                setResultsOpen(false);
+              }
+            }}
+          >
+            <div
+              ref={resultsDialogRef}
+              tabIndex={-1}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="run-results-title"
+              onClick={(event) => event.stopPropagation()}
+              className="flex max-h-[85vh] w-[min(52rem,100%)] flex-col overflow-hidden rounded-xl border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] text-[var(--sim-text-primary)] shadow-2xl outline-none"
+            >
+              <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[var(--sim-panel-border-soft)] px-5 py-4">
+                <div>
+                  <h2
+                    id="run-results-title"
+                    className="text-base font-semibold"
+                  >
+                    Run results
+                  </h2>
+                  <p className="mt-1 text-xs text-[var(--sim-text-muted)]">
+                    Day-scoped state samples the day-end snapshot; totals
+                    exclude warmup days.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close run results"
+                  onClick={() => setResultsOpen(false)}
+                  className="rounded-md p-1 text-[var(--sim-text-muted)] hover:bg-[var(--sim-surface-hover)]"
+                >
+                  <X aria-hidden="true" size={16} />
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+                <ResultsBoard results={results} />
               </div>
             </div>
           </div>,
