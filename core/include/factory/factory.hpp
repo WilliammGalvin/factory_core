@@ -1,5 +1,11 @@
 #pragma once
 
+// Umbrella header, retained in full deliberately: downstream
+// consumers include it as the stable entry point, and its transitive
+// includes are observable behaviour. Slimming it would save nothing
+// measurable at this tree size and risks breaking existing
+// includers, so it stays complete.
+
 #include <api/serialize.hpp>
 #include <api/simulator.hpp>
 #include <model/commands.hpp>
