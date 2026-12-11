@@ -19,7 +19,8 @@ Useful Make targets:
 
 ```sh
 make build        # Build the C++ CLI and frontend
-make test         # Run C++, Go, and frontend tests
+make test         # Run C++, Go, and frontend tests and typechecks
+make typecheck    # Typecheck the frontend
 make run-api      # Start only the Go API
 make run-web      # Start only the frontend
 ```
@@ -85,18 +86,24 @@ API directly, with CORS restricted to `FACTORY_ALLOWED_ORIGIN`. The provided
 [frontend/apps/web/.env.example](frontend/apps/web/.env.example) can be copied
 to `frontend/apps/web/.env.local`.
 
-The CLI writes one simulation event per stdout NDJSON line, with `seq`,
-simulation `time`, event `type`, and a type-specific `payload`; diagnostics
-belong on stderr. Go validates the complete stream and returns it as an
-`events` array for the frontend timeline. The frontend library validates that
+The CLI runs the simulation and writes one event per stdout NDJSON line, with
+`seq`, simulation `time` (in days: the simulation time unit is one day),
+event `type`, and a type-specific `payload`; diagnostics belong on stderr.
+After each simulated day's events it emits one `day_snapshot` line with the
+end-of-day buffer, resource, and job state. Go validates the complete stream
+and returns it as an `events` array for the frontend timeline, with `source`
+set to `simulator`. Only if the CLI emits no events at all does the Go API
+fall back to a deterministic sample production cycle, marked
+`source: demo`; clients use `source` to tell real simulator output from demo
+playback. A run request may carry a `scenario` (`horizonDays`, `warmupDays`,
+`seed`, `orders`, `calendars`; defaults 365 days, 0, seed 1, empty orders and
+calendars), which Go validates and forwards to the CLI wrapped in a
+`{"schematic": ..., "scenario": ...}` envelope. Runs whose estimated (or
+actual) NDJSON output exceeds the 16 MiB output budget are rejected with
+`413` without being presented as results. The frontend library validates that
 response and provides a playback state model; its UI supports play/pause,
 restart, seeking, and 0.25x–4x speed. At 1x, playback advances 10 simulation
-ticks per real second. Until the simulation runner is implemented, the CLI
-validates the schematic, exits successfully, and emits no events. In that case,
-the Go API returns a deterministic sample production cycle for playback. It
-uses up to three enabled schematic blocks as processing resources, or sample
-machines when the layout has none. Events emitted by the simulator CLI take
-precedence.
+ticks per real second.
 
 ## C++ schematic CLI
 
@@ -131,7 +138,16 @@ factory_cli --verify --layout-stdin < schematic.json
 
 Verification prints a success summary and exits `0`, or prints actionable
 diagnostics to stderr and exits `1`; malformed schematics and CLI usage errors
-exit `2`. Legacy connections without a delay use a one-tick default. The Go middleware uses stdin mode. The
-`factory::to_ndjson` serializer prepares collected `log_record` values for the
-event stream. The Go API supplies sample events until the simulation runner
-produces its own events.
+exit `2`. Legacy connections without a delay use a one-tick default. The Go middleware uses stdin mode. In run mode (no `--verify`) the CLI simulates
+in day ticks and streams NDJSON events plus one `day_snapshot` per day to
+stdout; input may be a bare schematic or a `{"schematic": ..., "scenario":
+...}` envelope (scenario defaults: horizon 365 days, warmup 0, seed 1).
+Benchmark a full 365-day run in-process with:
+
+```sh
+core/build/bench/factory_bench testdata/schematics/valid-full.json
+```
+
+It prints `wall_seconds`, `events_processed`, `snapshots`, `ndjson_bytes`,
+and peak RSS. The `factory::to_ndjson` serializer prepares collected
+`log_record` values for the event stream.

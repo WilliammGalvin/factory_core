@@ -200,6 +200,10 @@ int main() {
               "source jobs carry the standing push order");
       require(job.quantity == 1, "one unit per source job");
     }
+    require(rig.world.job_order(1).str() == "push-widget",
+            "world records the push order for snapshot stamping");
+    require(rig.world.job_order(999).empty(),
+            "unrecorded jobs have no snapshot push order");
     require(rig.world.sink_consumed_total(0) == 5, "sink consumed five units");
     require(rig.world.buffer_level(buffer_named(rig, "cell/buffer")) == 1,
             "final buffer level is one");

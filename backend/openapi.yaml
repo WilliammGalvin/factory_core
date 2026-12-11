@@ -754,10 +754,10 @@ components:
         job: { type: string, minLength: 1 }
         order:
           type: string
-          description: May be empty for push-source jobs.
+          description: "`push-<item>` for source-created (push) jobs; may be empty for other jobs (e.g. initial stock)."
         next_step:
           type: string
-          description: May be empty for push-source jobs.
+          description: Routed processor step id when determinable, else may be empty.
         location: { type: string, minLength: 1 }
         quantity:
           type: integer

@@ -1156,10 +1156,61 @@ struct simulation::impl {
       result.resources.push_back(std::move(state));
     }
 
-    const auto push_unit_job = [&](std::uint64_t number,
-                                   const buffer_id &location) {
+    // Queued-unit job states: `order` is the World's recorded push
+    // order ("push-<item>" for source-created jobs, empty otherwise).
+    // `next_step` is the routed processor step when determinable: the
+    // step (by "<block>/step" id or by input-buffer match) of the
+    // owning block's processor when it consumes this item, else of
+    // the first block in spec order whose processor consumes it;
+    // empty when no routed step can be determined.
+    const auto push_unit_job = [&](const engine::runtime_unit &unit,
+                                   const buffer_id &location,
+                                   std::optional<engine::block_index> owner) {
       job_state job;
-      job.job = engine::runtime_world::make_job_id(number);
+      job.job = engine::runtime_world::make_job_id(unit.job_number);
+      if (world_.has_value()) {
+        job.order = world_->job_order(unit.job_number);
+      }
+      if (world_.has_value() && world_->spec != nullptr) {
+        const engine::world_spec *spec = world_->spec;
+        const auto step_for_block =
+            [&](engine::block_index block) -> std::optional<step_id> {
+          if (block >= spec->blocks.size()) {
+            return std::nullopt;
+          }
+          const engine::block_world_spec &bspec = spec->blocks[block];
+          if (!bspec.processor.has_value() ||
+              bspec.processor->input_item != unit.item) {
+            return std::nullopt;
+          }
+          std::optional<buffer_id> input_buffer;
+          if (bspec.processor->input_buffer < spec->buffers.size()) {
+            input_buffer = buffer_id{
+                spec->buffers[bspec.processor->input_buffer].buffer_id};
+          }
+          for (const routing_def &routing : factory_ref().routings) {
+            for (const step_def &step : routing.steps) {
+              if (step.id.str() == bspec.id + "/step" ||
+                  (input_buffer.has_value() &&
+                   step.input_buffer == input_buffer.value())) {
+                return step.id;
+              }
+            }
+          }
+          return std::nullopt;
+        };
+        std::optional<step_id> next_step;
+        if (owner.has_value()) {
+          next_step = step_for_block(owner.value());
+        }
+        for (std::size_t block = 0;
+             !next_step.has_value() && block < spec->blocks.size(); ++block) {
+          next_step = step_for_block(static_cast<engine::block_index>(block));
+        }
+        if (next_step.has_value()) {
+          job.next_step = next_step.value();
+        }
+      }
       job.location = location;
       job.quantity = 1;
       result.jobs.push_back(std::move(job));
@@ -1171,8 +1222,8 @@ struct simulation::impl {
            ++i) {
         for (const engine::runtime_unit &unit : world_->buffers[i].units) {
           if (unit.job_number != 0) {
-            push_unit_job(unit.job_number,
-                          buffer_id{spec->buffers[i].buffer_id});
+            push_unit_job(unit, buffer_id{spec->buffers[i].buffer_id},
+                          spec->buffers[i].block);
           }
         }
       }
@@ -1185,7 +1236,8 @@ struct simulation::impl {
         for (const engine::runtime_unit &unit :
              world_->pending_by_block[block]) {
           if (unit.job_number != 0) {
-            push_unit_job(unit.job_number, buffer_id{location});
+            push_unit_job(unit, buffer_id{location},
+                          static_cast<engine::block_index>(block));
           }
         }
       }
@@ -1194,9 +1246,14 @@ struct simulation::impl {
             batch.to_buffer < spec->buffers.size()
                 ? spec->buffers[batch.to_buffer].buffer_id
                 : std::string{""};
+        const std::optional<engine::block_index> owner =
+            batch.to_buffer < spec->buffers.size()
+                ? std::optional<engine::block_index>{
+                      spec->buffers[batch.to_buffer].block}
+                : std::nullopt;
         for (const engine::runtime_unit &unit : batch.units) {
           if (unit.job_number != 0) {
-            push_unit_job(unit.job_number, buffer_id{location});
+            push_unit_job(unit, buffer_id{location}, owner);
           }
         }
       }
@@ -1209,6 +1266,17 @@ struct simulation::impl {
       job_state job;
       job.job = open.job;
       job.next_step = open.step;
+      if (world_.has_value()) {
+        const std::string &job_text = open.job.str();
+        if (job_text.rfind("job-", 0) == 0) {
+          try {
+            job.order = world_->job_order(
+                std::stoull(job_text.substr(4)));
+          } catch (const std::exception &) {
+            // Non-numeric job suffix: no recorded push order.
+          }
+        }
+      }
       for (const routing_def &routing : factory_ref().routings) {
         for (const step_def &step : routing.steps) {
           if (step.id == open.step) {

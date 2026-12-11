@@ -147,6 +147,17 @@ job_id runtime_world::make_job_id(std::uint64_t number) {
   return job_id{"job-" + std::to_string(number)};
 }
 
+void runtime_world::note_job_order(std::uint64_t number, order_id order) {
+  if (number != 0 && !order.empty()) {
+    _job_orders.insert_or_assign(number, std::move(order));
+  }
+}
+
+order_id runtime_world::job_order(std::uint64_t number) const {
+  const auto found = _job_orders.find(number);
+  return found == _job_orders.end() ? order_id{} : found->second;
+}
+
 std::int64_t runtime_world::pending_count(block_index block,
                                           item_index item) const noexcept {
   if (block >= pending_by_block.size()) {
@@ -877,6 +888,7 @@ void block_adapter::do_source_emission(sim::kernel::context &ctx) {
     }
     ++_gate_used_today;
     const std::uint64_t job = _world->assign_job_number();
+    _world->note_job_order(job, push_order);
     emit(ctx, job_created{runtime_world::make_job_id(job), push_order, 1});
     allocate_unit(ctx, runtime_unit{.item = source.item, .job_number = job});
   }

@@ -33,10 +33,18 @@ test("demo path: load sample, save, run, and replay events", async ({
   await eventsDialog.getByRole("button", { name: "Close replayed events" }).click();
   await expect(eventsDialog).toBeHidden();
 
+  const eventCounter = playback.getByText(/\d+\/\d+ events/);
+  await expect(eventCounter).toContainText(/\d+\/\d+ events/);
+  const eventsBeforePlay =
+    ((await eventCounter.first().textContent()) ?? "").trim();
+
   await playback.getByRole("button", { name: "Play replay" }).click();
-  await expect(playback.getByText(/\d+\/\d+ events/)).toContainText(
-    /\d+\/\d+ events/,
-  );
+  await expect
+    .poll(
+      async () => ((await eventCounter.first().textContent()) ?? "").trim(),
+      { timeout: 5_000 },
+    )
+    .not.toBe(eventsBeforePlay);
 
   // Leaving Run mode clears playback visuals from the grid.
   await page

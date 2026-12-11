@@ -7,6 +7,7 @@
 #include <engine/rng.hpp>
 #include <kernel/block.hpp>
 #include <kernel/event.hpp>
+#include <map>
 #include <model/factory_def.hpp>
 #include <model/ids.hpp>
 #include <model/log.hpp>
@@ -88,8 +89,13 @@ namespace factory::engine {
 // Job identity: one unit is one job. Job numbers come sequentially
 // from the runtime World counter (rendered "job-<n>", starting at 1).
 // Source-created units emit `job_created` with the standing push order
-// "push-<item>" and no order completion is ever tied to them.
-// Processor output keeps the input unit's job number. Units that have
+// "push-<item>" and no order completion is ever tied to them. The
+// World records that push order by job number (`note_job_order` /
+// `job_order`) so day snapshots can stamp source-created jobs with
+// "push-<item>" wherever the unit currently sits (buffer, pending,
+// in-flight, or in-process); jobs with no recorded order (initial
+// stock) keep an empty snapshot order. Processor output keeps the
+// input unit's job number. Units that have
 // no job number yet (initial buffer stock) are assigned one lazily on
 // first use (transport send or step start). `job_moved` is emitted on
 // transport send (from/to buffer ids of the connection) and again on
@@ -184,6 +190,14 @@ public:
   }
   [[nodiscard]] static job_id make_job_id(std::uint64_t number);
 
+  // Push-order registry: source emission records the standing
+  // "push-<item>" order for each job it creates; `job_order` returns
+  // it (empty order_id when the job has no recorded order, e.g.
+  // initial-stock jobs). Lookup only -- never iterated -- so snapshot
+  // ordering stays deterministic.
+  void note_job_order(std::uint64_t number, order_id order);
+  [[nodiscard]] order_id job_order(std::uint64_t number) const;
+
   [[nodiscard]] std::int64_t
   buffer_level(buffer_index buffer) const noexcept {
     if (buffer >= buffers.size()) {
@@ -222,6 +236,7 @@ public:
 
 private:
   std::uint64_t _next_job_number{1};
+  std::map<std::uint64_t, order_id> _job_orders;
 };
 
 // One kernel adapter per enabled block. Constructor-injected with the

@@ -199,6 +199,21 @@ std::size_t count_occurrences(const std::string &text,
   return count;
 }
 
+std::string fnv1a64_hex(const std::string &data) {
+  std::uint64_t hash = 14695981039346656037ULL;
+  for (const unsigned char byte : data) {
+    hash ^= byte;
+    hash *= 1099511628211ULL;
+  }
+  static constexpr char digits[] = "0123456789abcdef";
+  std::string out(16, '0');
+  for (int i = 15; i >= 0; --i) {
+    out[static_cast<std::size_t>(i)] = digits[hash & 0xfU];
+    hash >>= 4;
+  }
+  return out;
+}
+
 bool parse_envelope_numbers(const std::string &line, std::uint64_t &seq,
                             std::int64_t &time) {
   const auto read_field = [&](std::string_view key, std::int64_t &value) {
@@ -791,6 +806,38 @@ int main() {
     require(blocked_env_run.exit_code == 1 &&
                 blocked_env_run.stdout_text.empty(),
             "blocked-flow envelope run still exits 1 with empty stdout");
+  }
+
+  // ---- U11: determinism golden (valid-full, 365 days, seed 1) -------------
+  // Pinned FNV-1a 64 hash of the CLI stdout bytes, computed from the
+  // current (post push-order-fix) stream; any byte change in the
+  // 365-day run -- event order, snapshot contents, payloads -- fails.
+  {
+    const char *golden_testdata = std::getenv("FACTORY_TESTDATA_DIR");
+    const std::filesystem::path golden_dir =
+        golden_testdata != nullptr
+            ? std::filesystem::path(golden_testdata)
+            : std::filesystem::path("../../../testdata/schematics");
+    const std::filesystem::path golden_schematic =
+        golden_dir / "valid-full.json";
+    require(std::filesystem::is_regular_file(golden_schematic),
+            "golden fixture valid-full.json is present");
+    const std::string golden_envelope =
+        "{\"schematic\":" + read_file_text(golden_schematic) +
+        ",\"scenario\":{\"horizonDays\":365,\"seed\":1}}";
+    const cli_run_result golden_first =
+        run_factory_cli(cli_path, "--layout-stdin", &golden_envelope);
+    const cli_run_result golden_second =
+        run_factory_cli(cli_path, "--layout-stdin", &golden_envelope);
+    require(golden_first.exit_code == 0 && golden_second.exit_code == 0,
+            "golden 365-day runs exit 0");
+    require(golden_first.stdout_text == golden_second.stdout_text,
+            "golden rerun is byte-identical");
+    require(count_occurrences(golden_first.stdout_text,
+                              "\"type\":\"day_snapshot\"") == 365,
+            "golden run emits exactly 365 day_snapshot lines");
+    require(fnv1a64_hex(golden_first.stdout_text) == "b9cea03ad5ce458b",
+            "golden FNV-1a hash matches the pinned constant");
   }
 
   const char *testdata = std::getenv("FACTORY_TESTDATA_DIR");

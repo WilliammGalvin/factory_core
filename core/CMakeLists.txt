@@ -10,4 +10,5 @@ enable_testing()
 
 add_subdirectory(src)
 add_subdirectory(cli)
+add_subdirectory(bench)
 add_subdirectory(tests)

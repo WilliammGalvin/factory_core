@@ -4,20 +4,21 @@ CORE_BUILD_DIR := core/build
 FACTORY_CLI := $(abspath $(CORE_BUILD_DIR)/cli/factory_cli)
 FRONTEND_ENV := frontend/apps/web/.env.local
 
-.PHONY: help setup build build-core build-web test test-core test-backend test-web run run-api run-web
+.PHONY: help setup build build-core build-web test test-core test-backend test-web typecheck run run-api run-web
 
 help:
 	@printf '%s\n' \
 	  'factory_core Make targets:' \
 	  '  make setup       Install frontend dependencies and create local frontend config' \
 	  '  make build       Build the C++ core and frontend' \
-	  '  make test        Run C++, Go, and frontend tests' \
+	  '  make test        Run C++, Go, and frontend tests and typechecks' \
 	  '  make run         Start the API and web app together' \
 	  '  make run-api     Start only the Go API' \
 	  '  make run-web     Start only the frontend' \
 	  '  make build-core  Configure and build the C++ CLI' \
 	  '  make test-core   Run the C++ tests' \
-	  '  make test-backend Run the Go tests'
+	  '  make test-backend Run the Go tests' \
+	  '  make typecheck   Typecheck the frontend'
 
 setup:
 	cd frontend && pnpm install
@@ -41,7 +42,10 @@ test-backend:
 test-web: setup
 	cd frontend && pnpm test
 
-test: test-core test-backend test-web
+typecheck: setup
+	cd frontend && pnpm typecheck
+
+test: test-core test-backend test-web typecheck
 
 run-api: build-core
 	cd backend && FACTORY_SIMULATOR_CLI="$(FACTORY_CLI)" \

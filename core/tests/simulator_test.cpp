@@ -345,11 +345,48 @@ int main() {
         require(snap.last_seq >= report.snapshots[i - 1].last_seq,
                 "AE2 snapshot seq is non-decreasing");
       }
+      for (const factory::job_state &job : snap.jobs) {
+        require(job.order.str() == "push-widget",
+                "AE2 snapshot jobs carry the push order");
+        require(job.next_step.empty(),
+                "AE2 snapshot jobs have no routed processor step");
+      }
     }
 
     // finish() is idempotent: the second call returns the cached report.
     const factory::run_report again = sim.finish();
     require(reports_equal(report, again), "finish() second call is cached");
+  }
+
+  // ---- snapshot job order/next_step for routed push jobs ------------------
+  {
+    // Source emits 2 ore/day; the processor (5 days) is busy with the
+    // first job while the second arrives and queues, so its snapshot
+    // entries carry order "push-ore" and next_step "proc/step".
+    auto schematic = make_schematic({
+        make_block("src", 60, {src_part("ore", 2, 1)}),
+        make_block("proc", 60,
+                   {proc_part("ore", "plate", 5, 0.0),
+                    buf_part("plate", 10, 0)}),
+    });
+    schematic.connections.push_back(factory::schematic_connection{
+        .id = "c1", .from = "src", .to = "proc", .delay_ticks = 1});
+    const auto bundle = compile_or_die(schematic, 6, 0, 1);
+    factory::simulation sim(bundle, daily);
+    const factory::run_report report = sim.finish();
+    bool saw_queued_push_job = false;
+    for (const factory::snapshot &snap : report.snapshots) {
+      for (const factory::job_state &job : snap.jobs) {
+        if (job.job.str() == "job-2") {
+          require(job.order.str() == "push-ore",
+                  "queued push job snapshot carries push-ore");
+          require(job.next_step.str() == "proc/step",
+                  "queued push job snapshot carries the routed step");
+          saw_queued_push_job = true;
+        }
+      }
+    }
+    require(saw_queued_push_job, "queued push job appears in snapshots");
   }
 
   // ---- snapshot_interval semantics --------------------------------------
