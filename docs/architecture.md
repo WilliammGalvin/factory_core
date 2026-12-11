@@ -21,7 +21,7 @@ flowchart TB
   SV -->|POST /api/v1/runs| GO["Go API<br/>simdomain validation · simrunner execution"]
   GO -->|stdin envelope, no shell| CLI["factory_cli<br/>parse · verify · compile · simulate"]
   CLI -->|NDJSON on stdout| GO
-  GO -->|{source, events[]} JSON| SV
+  GO -->|"{source, events[]} JSON"| SV
   SV --> UI["simulation-ui<br/>grid by day · inspector · stacks chart"]
 ```
 
