@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   ChevronLeft,
@@ -28,6 +28,8 @@ import {
 } from "@orbit/sim-view";
 import { EVENT_TONE_CLASSES, formatEvent } from "./event-format";
 import { ResultsBoard } from "./orders-board";
+import { useDialogFocus } from "./dialog-focus";
+import { resolvePlaybackKeyAction } from "./playback-keys";
 
 // Library-level lazy boundary (U2/R27): the stacks chart is a heavy
 // auxiliary only needed when its dialog opens, so the initial editor
@@ -133,17 +135,57 @@ export function SimulationRunBar({
     ? snapshotDays.find((day) => day > playback.currentTime)
     : Math.min(playbackEnd, Math.floor(playback.currentTime) + 1);
 
-  useEffect(() => {
-    if (eventsOpen) {
-      dialogRef.current?.focus();
-    }
-  }, [eventsOpen]);
+  useDialogFocus({
+    open: eventsOpen,
+    containerRef: dialogRef,
+    onClose: () => setEventsOpen(false),
+  });
 
-  useEffect(() => {
-    if (stacksOpen) {
-      stacksDialogRef.current?.focus();
+  useDialogFocus({
+    open: stacksOpen,
+    containerRef: stacksDialogRef,
+    onClose: () => setStacksOpen(false),
+  });
+
+  function handlePlaybackKeyDown(event: KeyboardEvent<HTMLElement>) {
+    const target = event.target;
+    const typing =
+      target instanceof HTMLElement &&
+      (target.isContentEditable ||
+        Boolean(target.closest("input, textarea, select, [role='textbox']")));
+    const onButton =
+      target instanceof Element && Boolean(target.closest("button"));
+    const action = resolvePlaybackKeyAction(event.key, {
+      typing,
+      onButton,
+      withModifier: event.ctrlKey || event.metaKey || event.altKey,
+    });
+    if (!action || playback.events.length === 0) {
+      return;
     }
-  }, [stacksOpen]);
+    event.preventDefault();
+    switch (action) {
+      case "toggle":
+        onPlaybackToggle();
+        return;
+      case "previous-day":
+        if (previousDay !== undefined) {
+          onPlaybackSeek(previousDay);
+        }
+        return;
+      case "next-day":
+        if (nextDay !== undefined) {
+          onPlaybackSeek(nextDay);
+        }
+        return;
+      case "first-day":
+        onPlaybackSeek(playbackStart);
+        return;
+      case "last-day":
+        onPlaybackSeek(playbackEnd);
+        return;
+    }
+  }
 
   useEffect(() => {
     if (resultsOpen) {
@@ -154,11 +196,13 @@ export function SimulationRunBar({
   return (
     <>
       <section
-        aria-label="Simulation playback"
-        className="absolute bottom-4 left-1/2 flex h-28 w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 items-stretch gap-3 overflow-hidden rounded-xl border border-[var(--sim-panel-border-strong)] bg-[var(--sim-panel-bg)] px-4 py-2.5 text-xs text-[var(--sim-text-secondary)] shadow-sm"
+        tabIndex={0}
+        aria-label="Simulation playback. Space or K plays and pauses; arrow keys or comma and period step days; Home and End jump to the ends."
+        onKeyDown={handlePlaybackKeyDown}
+        className="absolute bottom-4 left-1/2 flex h-28 w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 items-stretch gap-3 overflow-hidden rounded-xl border border-[var(--sim-panel-border-strong)] bg-[var(--sim-panel-bg)] px-4 py-2.5 text-xs text-[var(--sim-text-secondary)] shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-accent)] max-sm:h-auto max-sm:flex-col"
       >
         <div className="flex min-w-0 flex-1 flex-col justify-center gap-1.5">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onPlaybackToggle}
@@ -278,12 +322,23 @@ export function SimulationRunBar({
               {playedEvents.length}/{playback.events.length} events
             </span>
           </div>
+          {/* One polite summary for day changes; individual event rows are
+              plain so a long list is not read on every update. */}
+          <p
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className="sr-only"
+          >
+            Day {currentDayLabel} of {maxDay}. {playedEvents.length} of{" "}
+            {playback.events.length} events played.
+          </p>
         </div>
         <div
           aria-hidden="true"
           className="w-px shrink-0 self-stretch bg-[var(--sim-panel-border)]"
         />
-        <div className="flex w-52 shrink-0 flex-col items-stretch justify-center gap-1.5">
+        <div className="flex w-52 shrink-0 flex-col items-stretch justify-center gap-1.5 max-sm:w-full">
           <div className="flex items-stretch gap-1.5">
             <button
               type="button"
@@ -327,12 +382,6 @@ export function SimulationRunBar({
           <div
             className="fixed inset-0 z-[70] flex items-center justify-center bg-[var(--sim-overlay-bg)] p-4 backdrop-blur-[1px]"
             onClick={() => setEventsOpen(false)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.stopPropagation();
-                setEventsOpen(false);
-              }
-            }}
           >
             <div
               ref={dialogRef}
@@ -398,7 +447,6 @@ export function SimulationRunBar({
                   eventView === "raw" ? (
                     <ol
                       aria-label="Replayed simulation events"
-                      aria-live="polite"
                       className="space-y-2"
                     >
                       {playedEvents.map((event) => (
@@ -424,7 +472,6 @@ export function SimulationRunBar({
                   ) : (
                     <div
                       aria-label="Replayed simulation events"
-                      aria-live="polite"
                       className="space-y-5"
                     >
                       {groupEventsByDay(playedEvents).map(([day, dayEvents]) => (
@@ -474,12 +521,6 @@ export function SimulationRunBar({
           <div
             className="fixed inset-0 z-[70] flex items-center justify-center bg-[var(--sim-overlay-bg)] p-4 backdrop-blur-[1px]"
             onClick={() => setStacksOpen(false)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.stopPropagation();
-                setStacksOpen(false);
-              }
-            }}
           >
             <div
               ref={stacksDialogRef}

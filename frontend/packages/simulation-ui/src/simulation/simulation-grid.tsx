@@ -3,6 +3,8 @@ import {
   useEffect,
   useRef,
   useState,
+  type FocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type PointerEvent,
 } from "react";
@@ -44,6 +46,11 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "../ui/tooltip";
+import {
+  findBlockInDirection,
+  offsetGridPosition,
+  resolveGridKeyAction,
+} from "./keyboard-nav";
 
 const GRID = createGrid();
 const CONNECTION_COLORS = [
@@ -64,10 +71,16 @@ export interface SimulationGridProps {
   movingBlockId: string | null;
   activeBlockId: string | null;
   activeWireId: string | null;
+  /** A palette block type is armed; Enter/Space places it on an empty cell. */
+  placementArmed?: boolean;
   expandToFill?: boolean;
   onToggleFullscreen(): void;
   onPlace(position: GridPosition): void;
-  onMoveBlock(blockId: string, position: GridPosition): void;
+  onMoveBlock(
+    blockId: string,
+    position: GridPosition,
+    options?: { keepMoveMode?: boolean },
+  ): void;
   onWireBlock(blockId: string): void;
   /**
    * Drag-connect completion. `targetId` is null when the pointer was
@@ -76,9 +89,12 @@ export interface SimulationGridProps {
    */
   onDragConnect(fromId: string, targetId: string | null): void;
   onDeleteBlock(blockId: string): void;
+  /** Delete/Backspace on a focused connection (existing undo semantics). */
+  onDeleteWire?(wireId: string): void;
   onSelectBlock(blockId: string): void;
   onSelectWire(wireId: string): void;
-  onHoverBlock(blockId: string): void;
+  /** Focus and pointer hover both drive the inspector; null clears it. */
+  onHoverBlock(blockId: string | null): void;
   onCancelWire(): void;
 }
 
@@ -177,11 +193,13 @@ export function SimulationGrid({
   movingBlockId,
   activeBlockId,
   activeWireId,
+  placementArmed = false,
   onPlace,
   onMoveBlock,
   onWireBlock,
   onDragConnect,
   onDeleteBlock,
+  onDeleteWire,
   onToggleFullscreen,
   expandToFill = false,
   onSelectBlock,
@@ -212,6 +230,12 @@ export function SimulationGrid({
   });
   const [showInstructions, setShowInstructions] = useState(false);
   const instructionsDialogRef = useRef<HTMLDialogElement>(null);
+  const blockRefs = useRef(new Map<string, HTMLButtonElement>());
+  const keyboardActive = useRef(false);
+  const [keyboardCursor, setKeyboardCursor] = useState<GridPosition>(
+    () => model.blocks[0] ?? { column: 63, row: 63 },
+  );
+  const [cursorVisible, setCursorVisible] = useState(false);
   const [viewport, setViewport] = useState({ width: 800, height: 600 });
   const half = GRID.extent / 2;
   const interactive = state === SimulationState.Edit;
@@ -393,6 +417,23 @@ export function SimulationGrid({
       dialog.showModal();
     }
   }, [showInstructions]);
+
+  // Entering move mode (inspector button) moves focus onto the block so
+  // the documented arrow-key nudge works immediately, without a trip
+  // back through the palette or a mouse click.
+  useEffect(() => {
+    if (!movingBlockId) {
+      return;
+    }
+    const block = model.blocks.find((candidate) => candidate.id === movingBlockId);
+    if (!block) {
+      return;
+    }
+    setKeyboardCursor({ column: block.column, row: block.row });
+    keyboardActive.current = true;
+    setCursorVisible(true);
+    blockRefs.current.get(block.id)?.focus();
+  }, [movingBlockId, model.blocks]);
 
   function getPositionFromClientPoint(clientX: number, clientY: number) {
     const bounds = gridRef.current?.getBoundingClientRect();
@@ -588,6 +629,173 @@ export function SimulationGrid({
     }
   }
 
+  function blockAtPosition(position: GridPosition) {
+    return model.blocks.find(
+      (block) =>
+        block.column === position.column && block.row === position.row,
+    );
+  }
+
+  function focusBlock(blockId: string) {
+    blockRefs.current.get(blockId)?.focus();
+  }
+
+  /**
+   * Keyboard entry point. Tab lands on the grid container; on keyboard
+   * focus we move into the first block (or the remembered cursor cell) so
+   * screen readers announce a real block rather than an empty region.
+   * Pointer focus keeps the cursor where it was and does not steal focus.
+   */
+  function handleGridFocus(event: FocusEvent<HTMLDivElement>) {
+    if (keyboardActive.current) {
+      return;
+    }
+    keyboardActive.current = true;
+    setCursorVisible(true);
+    if (!event.currentTarget.matches(":focus-visible")) {
+      return;
+    }
+    const entry = blockAtPosition(keyboardCursor) ?? model.blocks[0];
+    if (entry) {
+      setKeyboardCursor({ column: entry.column, row: entry.row });
+      focusBlock(entry.id);
+    }
+  }
+
+  function handleGridBlur(event: FocusEvent<HTMLDivElement>) {
+    const next = event.relatedTarget;
+    if (next instanceof Node && event.currentTarget.contains(next)) {
+      return;
+    }
+    keyboardActive.current = false;
+    setCursorVisible(false);
+    onHoverBlock(null);
+  }
+
+  function handleGridKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    const target = event.target;
+    if (target instanceof HTMLElement) {
+      if (
+        target.isContentEditable ||
+        target.closest("input, textarea, select, [role='textbox']")
+      ) {
+        return;
+      }
+      if (target.closest("[data-simulation-wire]")) {
+        // Connection paths own their Enter/Space/Delete handling.
+        return;
+      }
+      const chromeButton = target.closest("button");
+      if (
+        chromeButton &&
+        !target.closest("[data-simulation-block], [data-connection-handle]")
+      ) {
+        // Info / zoom / fullscreen buttons keep their native activation.
+        return;
+      }
+    }
+
+    const cursorBlock = blockAtPosition(keyboardCursor);
+    const action = resolveGridKeyAction(event.key, {
+      hasBlockAtCursor: Boolean(cursorBlock),
+      movingBlock: Boolean(movingBlockId),
+      placementArmed,
+      hasSelectedWire: Boolean(activeWireId),
+      withModifier: event.ctrlKey || event.metaKey || event.altKey,
+    });
+    if (!action) {
+      return;
+    }
+    const editingAction =
+      action.type === "connect" ||
+      action.type === "place" ||
+      action.type === "nudge" ||
+      action.type === "delete-block" ||
+      action.type === "delete-wire";
+    if (editingAction && !interactive) {
+      return;
+    }
+
+    event.preventDefault();
+
+    switch (action.type) {
+      case "move-cursor": {
+        // Jump block to block for fast keyboard navigation; with a block
+        // type armed, arrows instead walk the cell cursor to an empty
+        // placement target.
+        const jump = placementArmed
+          ? null
+          : findBlockInDirection(
+              model.blocks,
+              keyboardCursor,
+              action.direction,
+            );
+        if (jump) {
+          setKeyboardCursor({ column: jump.column, row: jump.row });
+          focusBlock(jump.id);
+          return;
+        }
+        const next = offsetGridPosition(keyboardCursor, action.direction);
+        setKeyboardCursor(next);
+        const nextBlock = blockAtPosition(next);
+        if (nextBlock) {
+          focusBlock(nextBlock.id);
+        } else {
+          gridRef.current?.focus();
+        }
+        return;
+      }
+      case "nudge": {
+        if (!movingBlockId) {
+          return;
+        }
+        const movingBlock = model.blocks.find(
+          (block) => block.id === movingBlockId,
+        );
+        if (!movingBlock) {
+          return;
+        }
+        const next = offsetGridPosition(movingBlock, action.direction);
+        setKeyboardCursor(next);
+        onMoveBlock(movingBlockId, next, { keepMoveMode: true });
+        return;
+      }
+      case "connect": {
+        if (cursorBlock) {
+          onWireBlock(cursorBlock.id);
+        }
+        return;
+      }
+      case "place": {
+        onPlace(keyboardCursor);
+        return;
+      }
+      case "delete-block": {
+        if (!cursorBlock) {
+          return;
+        }
+        gridRef.current?.focus();
+        onDeleteBlock(cursorBlock.id);
+        return;
+      }
+      case "delete-wire": {
+        if (activeWireId) {
+          onDeleteWire?.(activeWireId);
+        }
+        gridRef.current?.focus();
+        return;
+      }
+      case "zoom": {
+        adjustZoom(action.direction);
+        return;
+      }
+      case "zoom-reset": {
+        resetCamera();
+        return;
+      }
+    }
+  }
+
   function isOverTrash(clientX: number, clientY: number) {
     const rect = trashRef.current?.getBoundingClientRect();
     return (
@@ -731,6 +939,11 @@ export function SimulationGrid({
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
     if (!drag.moved) {
+      // Tap on the handle: arm from this block, or complete/cancel a
+      // pending connection. This is the touch path for wiring.
+      if (interactive) {
+        onWireBlock(drag.fromId);
+      }
       return;
     }
     const target = document.elementFromPoint(event.clientX, event.clientY);
@@ -803,6 +1016,12 @@ export function SimulationGrid({
       data-simulation-grid
       data-sim-state={state}
       data-fullscreen={expandToFill ? "true" : "false"}
+      role="application"
+      tabIndex={0}
+      aria-label="Simulation grid. Arrow keys move the cursor between cells and blocks; Enter or Space starts a connection from the focused block, or places the armed block type on an empty cell; Delete removes the focused block or selected connection; plus and minus zoom; zero resets the view."
+      onKeyDown={handleGridKeyDown}
+      onFocus={handleGridFocus}
+      onBlur={handleGridBlur}
       onClick={handleGridClick}
       onClickCapture={(event) => {
         if (suppressClick.current) {
@@ -822,10 +1041,10 @@ export function SimulationGrid({
       onPointerMove={handlePointerMove}
       onPointerUp={finishPan}
       onPointerCancel={finishPan}
-      className={`relative h-full touch-none overflow-hidden rounded-lg border border-[var(--sim-panel-border-strong)] bg-[var(--sim-panel-bg)] ${
+      className={`relative h-full touch-pan-y overflow-hidden rounded-lg border border-[var(--sim-panel-border-strong)] bg-[var(--sim-panel-bg)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--sim-accent)] ${
         expandToFill
           ? "w-full max-w-none aspect-auto"
-          : "w-auto max-w-[calc(100%-304px)] shrink-0 aspect-[4/3] max-h-[600px]"
+          : "w-auto max-w-[calc(100%-304px)] max-lg:max-w-none shrink-0 aspect-[4/3] max-h-[600px]"
       } ${
         panPointer.current
           ? "cursor-grabbing"
@@ -896,13 +1115,21 @@ export function SimulationGrid({
                   style={{ pointerEvents: "stroke", cursor: "pointer" }}
                   role="button"
                   tabIndex={0}
+                  data-simulation-wire={wire.id}
                   aria-label={`Connection from ${fromBlock.config.name} to ${toBlock.config.name}`}
                   aria-pressed={selected}
                   onClick={(event) => {
                     event.stopPropagation();
                     selectWire();
                   }}
+                  onFocus={selectWire}
                   onKeyDown={(event) => {
+                    if (event.key === "Delete" || event.key === "Backspace") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      onDeleteWire?.(wire.id);
+                      return;
+                    }
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
                       event.stopPropagation();
@@ -971,6 +1198,22 @@ export function SimulationGrid({
               );
             })()}
         </svg>
+
+      {cursorVisible &&
+        (() => {
+          const point = positionToPoint(keyboardCursor, GRID);
+          return (
+            <div
+              aria-hidden="true"
+              data-keyboard-cursor
+              className="pointer-events-none absolute z-0 h-8 w-8 -translate-x-1/2 -translate-y-1/2 rounded-md border-2 border-dashed border-[var(--sim-accent)]"
+              style={{
+                left: `${400 + point.x}px`,
+                top: `${300 + point.y}px`,
+              }}
+            />
+          );
+        })()}
 
       {model.blocks.map((block, index) => {
         const isDragging = dragPreview?.blockId === block.id;
@@ -1090,6 +1333,13 @@ export function SimulationGrid({
             <Tooltip>
             <TooltipTrigger asChild>
               <button
+                ref={(node) => {
+                  if (node) {
+                    blockRefs.current.set(block.id, node);
+                  } else {
+                    blockRefs.current.delete(block.id);
+                  }
+                }}
                 data-simulation-block
                 data-block-id={block.id}
                 data-resource-state={machineState}
@@ -1102,10 +1352,21 @@ export function SimulationGrid({
                     : undefined
                 }
                 type="button"
+                tabIndex={-1}
                 aria-label={blockAria}
                 onClick={(event) => {
                   event.stopPropagation();
+                  // Tap/click on a block completes the pending connection
+                  // (touch parity with the drag/right-click flows).
+                  if (interactive && pendingSourceId) {
+                    onWireBlock(block.id);
+                    return;
+                  }
                   onSelectBlock(block.id);
+                }}
+                onFocus={() => {
+                  setKeyboardCursor({ column: block.column, row: block.row });
+                  onHoverBlock(block.id);
                 }}
                 onPointerDown={(event) => startBlockDrag(block.id, event)}
                 onPointerMove={moveBlockDrag}
@@ -1131,7 +1392,7 @@ export function SimulationGrid({
                       ? "0 0 0 4px var(--sim-status-busy-bg), 0 0 22px var(--sim-status-busy)"
                       : undefined,
                 }}
-                className={`pointer-events-auto absolute z-[1] flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border-2 text-[10px] font-semibold shadow-sm transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-text-primary)] ${interactive ? "cursor-grab active:cursor-grabbing" : ""} ${dragPreview?.blockId === block.id ? "scale-125 opacity-80" : ""}`}
+                className={`pointer-events-auto absolute z-[1] flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 touch-none items-center justify-center rounded-md border-2 text-[10px] font-semibold shadow-sm transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-text-primary)] pointer-coarse:before:absolute pointer-coarse:before:-inset-[6px] pointer-coarse:before:content-[''] ${interactive ? "cursor-grab active:cursor-grabbing" : ""} ${dragPreview?.blockId === block.id ? "scale-125 opacity-80" : ""}`}
               >
                 {snapshotBuffers.length > 0 && (
                   <span
@@ -1267,15 +1528,19 @@ export function SimulationGrid({
           {interactive && !isDragging && (
             <button
               type="button"
+              tabIndex={-1}
               data-connection-handle={block.id}
               aria-label={`Start connection from ${block.config.name}`}
-              title="Drag to another block to connect"
+              title="Tap or drag to another block to connect"
+              onFocus={() =>
+                setKeyboardCursor({ column: block.column, row: block.row })
+              }
               onPointerDown={(event) => startConnectDrag(block.id, event)}
               onPointerMove={moveConnectDrag}
               onPointerUp={finishConnectDrag}
               onPointerCancel={cancelConnectDrag}
               onClick={(event) => event.stopPropagation()}
-              className="pointer-events-auto absolute z-[2] flex h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-[var(--sim-accent)] bg-[var(--sim-panel-bg)] shadow-sm transition-transform hover:scale-125 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-accent)]"
+              className="pointer-events-auto absolute z-[2] flex h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 touch-none items-center justify-center rounded-full border-2 border-[var(--sim-accent)] bg-[var(--sim-panel-bg)] shadow-sm transition-transform hover:scale-125 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sim-accent)] pointer-coarse:before:absolute pointer-coarse:before:-inset-[9px] pointer-coarse:before:content-['']"
               style={{
                 left: `${400 + point.x + 16}px`,
                 top: `${300 + point.y}px`,
@@ -1456,6 +1721,7 @@ export function SimulationGrid({
               <li>Left-click an empty cell to place a block.</li>
               <li>Left-click a block or wire to inspect it.</li>
               <li>Drag a block’s round handle onto another block to connect them.</li>
+              <li>On touch, tap a block’s round handle, then tap the target block to connect them.</li>
               <li>Right-click a source block, then a destination block to connect them.</li>
               <li>Right-click empty space to cancel a pending connection.</li>
               <li>Click a connection to inspect its direction; its arrow points from source to destination.</li>
@@ -1465,6 +1731,19 @@ export function SimulationGrid({
               <li>Press Ctrl+Z (or Cmd+Z on Mac) to undo, and Ctrl+Shift+Z or Ctrl+Y to redo.</li>
             </ul>
           </section>
+          <section aria-labelledby="grid-keyboard-title">
+            <h3 id="grid-keyboard-title" className="font-medium">
+              Keyboard
+            </h3>
+            <ul className="mt-2 space-y-1.5 text-[var(--sim-text-secondary)]">
+              <li>Tab into the grid; arrow keys move the cursor between cells and blocks.</li>
+              <li>Enter or Space starts a connection from the focused block; move to another block and press Enter or Space to complete it.</li>
+              <li>With a block type armed from the palette, Enter or Space on an empty cell places it.</li>
+              <li>Delete or Backspace removes the focused block, or the selected connection.</li>
+              <li>In move mode, arrow keys nudge the block one cell.</li>
+              <li>Plus and minus zoom; zero resets zoom and position.</li>
+            </ul>
+          </section>
           <section aria-labelledby="grid-navigation-title">
             <h3 id="grid-navigation-title" className="font-medium">
               Navigating the grid
@@ -1472,6 +1751,7 @@ export function SimulationGrid({
             <ul className="mt-2 space-y-1.5 text-[var(--sim-text-secondary)]">
               <li>Scroll to zoom; use the buttons in the top-right to zoom or reset.</li>
               <li>Middle-drag or hold Space and left-drag to pan.</li>
+              <li>On a coarse pointer (touch), vertical swipes scroll the page; drags that start on a block stay with the block.</li>
             </ul>
           </section>
           <section aria-labelledby="grid-modes-title">
