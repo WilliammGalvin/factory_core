@@ -22,6 +22,7 @@ var eventPayloadKeys = map[string]map[string]string{
 	"stock_changed":     {"buffer": "string", "item": "string", "delta": "integer", "level": "integer"},
 	"stock_out":         {"buffer": "string", "item": "string", "shortfall": "integer"},
 	"day_snapshot":      {"buffers": "buffer_array", "resources": "resource_array", "jobs": "job_array"},
+	"run_summary":       {"kpis": "kpis_object", "meta": "meta_object"},
 }
 
 func ValidateEventPayload(eventType string, raw json.RawMessage) error {
@@ -62,6 +63,14 @@ func ValidateEventPayload(eventType string, raw json.RawMessage) error {
 			}
 		case "job_array":
 			if err := validateSnapshotJobs(payload[key]); err != nil {
+				return err
+			}
+		case "kpis_object":
+			if err := validateRunSummaryKpis(payload[key]); err != nil {
+				return err
+			}
+		case "meta_object":
+			if err := validateRunSummaryMeta(payload[key]); err != nil {
 				return err
 			}
 		}
@@ -158,6 +167,157 @@ func validateSnapshotJobs(raw json.RawMessage) error {
 	return nil
 }
 
+// The run_summary composite kinds validate the trailing summary record
+// strictly (exact keys at every level): kpis is the C++-computed
+// kpi_report windowed [warmupDays, horizonDays]; meta carries the run
+// seed/horizon/warmup, the count of processed simulation log records
+// (excluding snapshots and the summary itself), the 16-hex model and
+// scenario hashes, and the library version. Any violation is a stream
+// contract error (parse failure -> 500), never passed through.
+func validateRunSummaryKpis(raw json.RawMessage) error {
+	fields, err := decodeEventObject(raw)
+	if err != nil || !HasExactKeys(fields, "windowStart", "windowEnd", "products", "resources", "buffers", "meanWip", "ordersCompleted", "ordersLate", "stockoutEvents") {
+		return errors.New("kpis must have exactly windowStart, windowEnd, products, resources, buffers, meanWip, ordersCompleted, ordersLate, and stockoutEvents")
+	}
+	windowStart, okStart := eventNonNegativeInteger(fields["windowStart"])
+	windowEnd, okEnd := eventNonNegativeInteger(fields["windowEnd"])
+	if !okStart || !okEnd || windowEnd < windowStart {
+		return errors.New("kpis window must satisfy 0 <= windowStart <= windowEnd")
+	}
+	if _, ok := eventNonNegativeNumber(fields["meanWip"]); !ok {
+		return errors.New("meanWip must be a non-negative number")
+	}
+	for _, key := range []string{"ordersCompleted", "ordersLate", "stockoutEvents"} {
+		if _, ok := eventNonNegativeInteger(fields[key]); !ok {
+			return fmt.Errorf("%s must be a non-negative safe integer", key)
+		}
+	}
+	if err := validateSummaryProducts(fields["products"]); err != nil {
+		return err
+	}
+	if err := validateSummaryResources(fields["resources"]); err != nil {
+		return err
+	}
+	return validateSummaryBuffers(fields["buffers"])
+}
+
+func validateSummaryProducts(raw json.RawMessage) error {
+	entries, err := decodeEventArray(raw)
+	if err != nil {
+		return errors.New("products must be an array")
+	}
+	for _, entry := range entries {
+		fields, err := decodeEventObject(entry)
+		if err != nil || !HasExactKeys(fields, "product", "completed", "throughputPerTick", "meanCycleTime", "p95CycleTime") {
+			return errors.New("product entries must have exactly product, completed, throughputPerTick, meanCycleTime, and p95CycleTime")
+		}
+		if _, ok := eventString(fields["product"]); !ok {
+			return errors.New("product must be a non-empty string")
+		}
+		if _, ok := eventNonNegativeInteger(fields["completed"]); !ok {
+			return errors.New("product completed must be a non-negative safe integer")
+		}
+		for _, key := range []string{"throughputPerTick", "meanCycleTime", "p95CycleTime"} {
+			if _, ok := eventNonNegativeNumber(fields[key]); !ok {
+				return fmt.Errorf("%s must be a non-negative number", key)
+			}
+		}
+	}
+	return nil
+}
+
+func validateSummaryResources(raw json.RawMessage) error {
+	entries, err := decodeEventArray(raw)
+	if err != nil {
+		return errors.New("resources must be an array")
+	}
+	for _, entry := range entries {
+		fields, err := decodeEventObject(entry)
+		if err != nil || !HasExactKeys(fields, "resource", "utilization", "downtimeFraction", "jobsProcessed") {
+			return errors.New("resource entries must have exactly resource, utilization, downtimeFraction, and jobsProcessed")
+		}
+		if _, ok := eventString(fields["resource"]); !ok {
+			return errors.New("resource must be a non-empty string")
+		}
+		for _, key := range []string{"utilization", "downtimeFraction"} {
+			value, ok := eventNonNegativeNumber(fields[key])
+			if !ok || value > 1 {
+				return fmt.Errorf("%s must be a number between 0 and 1", key)
+			}
+		}
+		if _, ok := eventNonNegativeInteger(fields["jobsProcessed"]); !ok {
+			return errors.New("resource jobsProcessed must be a non-negative safe integer")
+		}
+	}
+	return nil
+}
+
+func validateSummaryBuffers(raw json.RawMessage) error {
+	entries, err := decodeEventArray(raw)
+	if err != nil {
+		return errors.New("buffers must be an array")
+	}
+	for _, entry := range entries {
+		fields, err := decodeEventObject(entry)
+		if err != nil || !HasExactKeys(fields, "buffer", "meanLevel", "maxLevel", "meanWait") {
+			return errors.New("buffer entries must have exactly buffer, meanLevel, maxLevel, and meanWait")
+		}
+		if _, ok := eventString(fields["buffer"]); !ok {
+			return errors.New("buffer must be a non-empty string")
+		}
+		if _, ok := eventNonNegativeNumber(fields["meanLevel"]); !ok {
+			return errors.New("buffer meanLevel must be a non-negative number")
+		}
+		if _, ok := eventNonNegativeInteger(fields["maxLevel"]); !ok {
+			return errors.New("buffer maxLevel must be a non-negative safe integer")
+		}
+		if _, ok := eventNonNegativeNumber(fields["meanWait"]); !ok {
+			return errors.New("buffer meanWait must be a non-negative number")
+		}
+	}
+	return nil
+}
+
+func validateRunSummaryMeta(raw json.RawMessage) error {
+	fields, err := decodeEventObject(raw)
+	if err != nil || !HasExactKeys(fields, "seed", "horizonDays", "warmupDays", "eventsProcessed", "modelHash", "scenarioHash", "libraryVersion") {
+		return errors.New("meta must have exactly seed, horizonDays, warmupDays, eventsProcessed, modelHash, scenarioHash, and libraryVersion")
+	}
+	if _, ok := eventNonNegativeInteger(fields["seed"]); !ok {
+		return errors.New("seed must be a non-negative safe integer")
+	}
+	horizonDays, ok := eventNonNegativeInteger(fields["horizonDays"])
+	if !ok || horizonDays < 1 {
+		return errors.New("horizonDays must be a positive safe integer")
+	}
+	warmupDays, ok := eventNonNegativeInteger(fields["warmupDays"])
+	if !ok || warmupDays >= horizonDays {
+		return errors.New("warmupDays must satisfy 0 <= warmupDays < horizonDays")
+	}
+	if _, ok := eventNonNegativeInteger(fields["eventsProcessed"]); !ok {
+		return errors.New("eventsProcessed must be a non-negative safe integer")
+	}
+	for _, key := range []string{"modelHash", "scenarioHash"} {
+		value, ok := eventString(fields[key])
+		if !ok || len(value) != 16 || !isLowerHex(value) {
+			return fmt.Errorf("%s must be a 16-character lowercase hex hash", key)
+		}
+	}
+	if _, ok := eventString(fields["libraryVersion"]); !ok {
+		return errors.New("libraryVersion must be a non-empty string")
+	}
+	return nil
+}
+
+func isLowerHex(value string) bool {
+	for _, character := range value {
+		if (character < '0' || character > '9') && (character < 'a' || character > 'f') {
+			return false
+		}
+	}
+	return len(value) > 0
+}
+
 func decodeEventArray(raw json.RawMessage) ([]json.RawMessage, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '[' {
@@ -207,6 +367,20 @@ func eventNonNegativeInteger(raw json.RawMessage) (int64, bool) {
 	}
 	var value int64
 	if json.Unmarshal(raw, &value) != nil || value < 0 || value > MaxSafeInteger {
+		return 0, false
+	}
+	return value, true
+}
+
+// eventNonNegativeNumber accepts any JSON number token (integer or
+// fractional) that decodes to a finite non-negative float64. JSON
+// itself rejects inf/nan literals, so a successful decode is finite.
+func eventNonNegativeNumber(raw json.RawMessage) (float64, bool) {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return 0, false
+	}
+	var value float64
+	if json.Unmarshal(raw, &value) != nil || value < 0 {
 		return 0, false
 	}
 	return value, true

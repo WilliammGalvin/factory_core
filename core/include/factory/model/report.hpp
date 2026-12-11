@@ -6,9 +6,15 @@
 #include <model/snapshot.hpp>
 #include <model/time.hpp>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace factory {
+
+// Constant library version stamped into run_metadata by finish() and
+// the invalid-input report path, and carried on the wire as
+// meta.libraryVersion in the trailing run_summary record (U8).
+inline constexpr std::string_view k_library_version{"1.0.0"};
 
 enum class run_status { completed, aborted, invalid_input };
 

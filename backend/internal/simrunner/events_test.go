@@ -83,3 +83,62 @@ func TestU8DaySnapshotPayloadValidation(t *testing.T) {
 		}
 	}
 }
+
+const validRunSummaryLine = `{"seq":9,"time":5,"type":"run_summary","payload":` +
+	`{"kpis":{"windowStart":0,"windowEnd":5,` +
+	`"products":[{"product":"plate","completed":3,"throughputPerTick":0.6,"meanCycleTime":2,"p95CycleTime":3}],` +
+	`"resources":[{"resource":"assembler/resource","utilization":0.4,"downtimeFraction":0,"jobsProcessed":3}],` +
+	`"buffers":[{"buffer":"assembler/buffer","meanLevel":1.5,"maxLevel":4,"meanWait":0}],` +
+	`"meanWip":0.2,"ordersCompleted":1,"ordersLate":0,"stockoutEvents":2},` +
+	`"meta":{"seed":1,"horizonDays":5,"warmupDays":0,"eventsProcessed":8,` +
+	`"modelHash":"0123456789abcdef","scenarioHash":"fedcba9876543210","libraryVersion":"1.0.0"}}}`
+
+func TestU8RunSummaryPayloadValidation(t *testing.T) {
+	stream := `{"seq":0,"time":1,"type":"day_snapshot","payload":{"buffers":[],"resources":[],"jobs":[]}}` + "\n" + validRunSummaryLine
+	events, err := ParseEventStream([]byte(stream))
+	if err != nil {
+		t.Fatalf("valid trailing run_summary rejected: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("got %d events, want 2", len(events))
+	}
+	// Empty product/resource/buffer lists are structurally valid.
+	empty := `{"seq":0,"time":5,"type":"run_summary","payload":{"kpis":{"windowStart":0,"windowEnd":5,"products":[],"resources":[],"buffers":[],"meanWip":0,"ordersCompleted":0,"ordersLate":0,"stockoutEvents":0},"meta":{"seed":1,"horizonDays":5,"warmupDays":0,"eventsProcessed":0,"modelHash":"0123456789abcdef","scenarioHash":"fedcba9876543210","libraryVersion":"1.0.0"}}}`
+	if _, err := ParseEventStream([]byte(empty)); err != nil {
+		t.Fatalf("empty-lists run_summary rejected: %v", err)
+	}
+
+	payload := func(mutated string) string {
+		return `{"seq":0,"time":5,"type":"run_summary","payload":` + mutated + `}`
+	}
+	validKpis := `"kpis":{"windowStart":0,"windowEnd":5,"products":[],"resources":[],"buffers":[],"meanWip":0,"ordersCompleted":0,"ordersLate":0,"stockoutEvents":0}`
+	invalid := []string{
+		payload(`{` + validKpis + `}`), // missing meta
+		payload(`{` + validKpis + `,"meta":{"seed":1,"horizonDays":5,"warmupDays":0,"eventsProcessed":0,"modelHash":"0123456789abcdef","scenarioHash":"fedcba9876543210","libraryVersion":"1.0.0"},"extra":1}`),                                                                                                                                                                                                                            // extra payload key
+		payload(`{"kpis":{"windowStart":0,"windowEnd":5,"products":[],"resources":[],"buffers":[],"meanWip":0,"ordersCompleted":0,"ordersLate":0},"meta":{"seed":1,"horizonDays":5,"warmupDays":0,"eventsProcessed":0,"modelHash":"0123456789abcdef","scenarioHash":"fedcba9876543210","libraryVersion":"1.0.0"}}`),                                                                                                                        // kpis missing stockoutEvents
+		payload(`{"kpis":{"windowStart":6,"windowEnd":5,"products":[],"resources":[],"buffers":[],"meanWip":0,"ordersCompleted":0,"ordersLate":0,"stockoutEvents":0},"meta":{"seed":1,"horizonDays":5,"warmupDays":0,"eventsProcessed":0,"modelHash":"0123456789abcdef","scenarioHash":"fedcba9876543210","libraryVersion":"1.0.0"}}`),                                                                                                     // window inverted
+		payload(`{"kpis":{"windowStart":0,"windowEnd":5,"products":[{"product":"plate","completed":1,"throughputPerTick":0,"meanCycleTime":0,"p95CycleTime":0,"extra":1}],"resources":[],"buffers":[],"meanWip":0,"ordersCompleted":0,"ordersLate":0,"stockoutEvents":0},"meta":{"seed":1,"horizonDays":5,"warmupDays":0,"eventsProcessed":0,"modelHash":"0123456789abcdef","scenarioHash":"fedcba9876543210","libraryVersion":"1.0.0"}}`), // product extra key
+		payload(`{"kpis":{"windowStart":0,"windowEnd":5,"products":[],"resources":[{"resource":"r","utilization":1.5,"downtimeFraction":0,"jobsProcessed":0}],"buffers":[],"meanWip":0,"ordersCompleted":0,"ordersLate":0,"stockoutEvents":0},"meta":{"seed":1,"horizonDays":5,"warmupDays":0,"eventsProcessed":0,"modelHash":"0123456789abcdef","scenarioHash":"fedcba9876543210","libraryVersion":"1.0.0"}}`),                            // utilization > 1
+		payload(`{"kpis":{"windowStart":0,"windowEnd":5,"products":[],"resources":[],"buffers":[{"buffer":"b","meanLevel":-1,"maxLevel":0,"meanWait":0}],"meanWip":0,"ordersCompleted":0,"ordersLate":0,"stockoutEvents":0},"meta":{"seed":1,"horizonDays":5,"warmupDays":0,"eventsProcessed":0,"modelHash":"0123456789abcdef","scenarioHash":"fedcba9876543210","libraryVersion":"1.0.0"}}`),                                              // negative meanLevel
+		payload(`{` + validKpis + `,"meta":{"seed":1,"horizonDays":5,"warmupDays":5,"eventsProcessed":0,"modelHash":"0123456789abcdef","scenarioHash":"fedcba9876543210","libraryVersion":"1.0.0"}}`),                                                                                                                                                                                                                                      // warmup == horizon
+		payload(`{` + validKpis + `,"meta":{"seed":1,"horizonDays":5,"warmupDays":0,"eventsProcessed":0,"modelHash":"0123456789abcdeg","scenarioHash":"fedcba9876543210","libraryVersion":"1.0.0"}}`),                                                                                                                                                                                                                                      // non-hex hash
+		payload(`{` + validKpis + `,"meta":{"seed":-1,"horizonDays":5,"warmupDays":0,"eventsProcessed":0,"modelHash":"0123456789abcdef","scenarioHash":"fedcba9876543210","libraryVersion":"1.0.0"}}`),                                                                                                                                                                                                                                     // negative seed
+		payload(`{` + validKpis + `,"meta":{"seed":1,"horizonDays":5,"warmupDays":0,"eventsProcessed":0,"modelHash":"0123456789ABCDEF","scenarioHash":"fedcba9876543210","libraryVersion":"1.0.0"}}`),                                                                                                                                                                                                                                      // uppercase hash
+		payload(`{` + validKpis + `,"meta":{"seed":1,"horizonDays":5,"warmupDays":0,"eventsProcessed":0,"modelHash":"0123456789abcdef","scenarioHash":"fedcba9876543210"}}`),                                                                                                                                                                                                                                                               // missing libraryVersion
+	}
+	for _, record := range invalid {
+		if _, err := ParseEventStream([]byte(record)); err == nil {
+			t.Errorf("ParseEventStream(%q) succeeded, want error", record)
+		}
+	}
+
+	// run_summary must be the final record, at most once.
+	notLast := validRunSummaryLine + "\n" + `{"seq":10,"time":5,"type":"order_cancelled","payload":{"order":"o-1"}}`
+	if _, err := ParseEventStream([]byte(notLast)); err == nil {
+		t.Errorf("run_summary not last succeeded, want error")
+	}
+	duplicate := `{"seq":0,"time":1,"type":"order_cancelled","payload":{"order":"o-1"}}` + "\n" + validRunSummaryLine + "\n" + strings.Replace(validRunSummaryLine, `"seq":9`, `"seq":10`, 1)
+	if _, err := ParseEventStream([]byte(duplicate)); err == nil {
+		t.Errorf("duplicate run_summary succeeded, want error")
+	}
+}

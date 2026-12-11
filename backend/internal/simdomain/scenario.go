@@ -10,8 +10,11 @@ import (
 // ValidateScenario validates the optional Scenario section of a run
 // request against the Schematic's Block ids. Any subset of the top-level
 // fields may be present (absent fields take defaults); unknown keys at
-// any level are rejected. All bounds violations are 400s.
-func ValidateScenario(raw json.RawMessage, blockIDs map[string]struct{}) (Scenario, error) {
+// any level are rejected. All bounds violations are 400s. Calendar
+// blockIds must additionally reference a block with an enabled
+// processor part (processorBlockIDs), mirroring the CLI compile rule
+// that only enabled processor blocks get a "<blockId>/resource".
+func ValidateScenario(raw json.RawMessage, blockIDs map[string]struct{}, processorBlockIDs map[string]struct{}) (Scenario, error) {
 	fail := func(message string) (Scenario, error) {
 		return Scenario{}, errors.New(message)
 	}
@@ -111,8 +114,10 @@ func ValidateScenario(raw json.RawMessage, blockIDs map[string]struct{}) (Scenar
 			}
 			if priorityRaw, present := orderFields["priority"]; present {
 				priority, err := scenarioInt(priorityRaw)
-				if err != nil {
-					return fail("Scenario order priority must be a safe integer.")
+				// The CLI narrows priority to int32; bound it here so an
+				// out-of-range priority is a clean 400, not a CLI failure.
+				if err != nil || priority < -2147483648 || priority > 2147483647 {
+					return fail("Scenario order priority must fit in a 32-bit integer.")
 				}
 				order.Priority = &priority
 			}
@@ -139,6 +144,9 @@ func ValidateScenario(raw json.RawMessage, blockIDs map[string]struct{}) (Scenar
 			}
 			if _, known := blockIDs[blockID]; !known {
 				return fail("Scenario calendar blockId must reference a schematic block.")
+			}
+			if _, hasProcessor := processorBlockIDs[blockID]; !hasProcessor {
+				return fail("Scenario calendar blockId must reference a block with an enabled processor part.")
 			}
 			if _, duplicate := seenBlocks[blockID]; duplicate {
 				return fail("Scenario calendar blockIds must be unique.")

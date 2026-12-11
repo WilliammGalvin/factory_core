@@ -18,6 +18,14 @@ info:
     runs/verification are ready.
     Configure `NEXT_PUBLIC_FACTORY_GO_API_URL` in the demo app and
     `FACTORY_ALLOWED_ORIGIN` and `FACTORY_SIMULATOR_CLI` in the Go service.
+    **BREAKING (U8):** simulator streams now end with exactly one trailing
+    `run_summary` NDJSON record (strict validators pinned to the previous
+    14 event types will reject it until updated), and verification/run
+    diagnostics in `VerificationResult.errors` are now structured
+    `{severity, path, message, blockId?}` objects instead of strings.
+    `POST /api/v1/runs/estimate` is purely additive. These changes land
+    atomically with the in-repo TypeScript consumers; do not deploy this
+    backend shape ahead of them.
 servers:
   - url: /
 paths:
@@ -134,9 +142,12 @@ paths:
         "200":
           description: |
             The run completed and events are available for playback. If the
-            simulator CLI emitted events, `source` is `simulator`. If the CLI
-            emitted no events, the Go service synthesizes deterministic
-            demo/sample events instead and `source` is `demo`; clients must
+            simulator CLI emitted events, `source` is `simulator` and the
+            stream ends with exactly one trailing `run_summary` record
+            (envelope `time` = horizonDays) carrying the C++-computed KPI
+            report plus run metadata hashes. If the CLI emitted no events,
+            the Go service synthesizes deterministic demo/sample events
+            instead (no `run_summary`) and `source` is `demo`; clients must
             use `source` to distinguish demo playback from real simulator
             output.
           content:
@@ -160,6 +171,24 @@ paths:
                       resources:
                         - { resource: assembler/resource, status: idle, current_job: null }
                       jobs: []
+                  - seq: 2
+                    time: 5
+                    type: run_summary
+                    payload:
+                      kpis:
+                        windowStart: 0
+                        windowEnd: 5
+                        products:
+                          - { product: widget, completed: 10, throughputPerTick: 2, meanCycleTime: 1, p95CycleTime: 1 }
+                        resources:
+                          - { resource: assembler/resource, utilization: 0.8, downtimeFraction: 0, jobsProcessed: 10 }
+                        buffers:
+                          - { buffer: assembler/buffer, meanLevel: 1.5, maxLevel: 3, meanWait: 0 }
+                        meanWip: 0.4
+                        ordersCompleted: 1
+                        ordersLate: 0
+                        stockoutEvents: 0
+                      meta: { seed: 1, horizonDays: 5, warmupDays: 0, eventsProcessed: 42, modelHash: "0123456789abcdef", scenarioHash: "fedcba9876543210", libraryVersion: "1.0.0" }
         "400":
           description: The request does not match the schematic format.
           content:
@@ -188,16 +217,23 @@ paths:
           description: |
             The request body exceeds the 1 MiB middleware limit, the
             pre-flight output-size estimate for the run exceeds the
-            16 MiB output budget (checked before the CLI is invoked), or
-            the simulator's actual output exceeded 16 MiB mid-run.
+            16 MiB output budget (checked before the CLI is invoked; the
+            same numbers are available ahead of time from
+            `POST /api/v1/runs/estimate`), or the simulator's actual
+            output exceeded 16 MiB mid-run.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiError"
         "422":
           description: |
-            The schematic failed verification in run mode; the CLI
-            reported verification diagnostics (exit 1) instead of running.
+            The schematic failed verification (CLI exit 1), or the CLI
+            reported structured compile/parse/scenario diagnostics
+            (exit 2 with `--diagnostics-json` lines) for a request the
+            Go validators accepted. `errors` are structured
+            `{severity, path, message, blockId?}` objects (BREAKING
+            since U8: previously plain strings). Go-detected
+            request-shape violations remain 400.
           content:
             application/json:
               schema:
@@ -210,6 +246,89 @@ paths:
                 $ref: "#/components/schemas/ApiError"
         "503":
           description: The simulator CLI path is not configured in Go.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /api/v1/runs/estimate:
+    post:
+      operationId: estimateRunOutput
+      summary: Estimate a run's output size
+      description: |
+        Pre-flight size estimate for a run: same request validation as
+        `POST /api/v1/runs` (400 on any schematic/scenario violation,
+        scenario defaults normalized), but the simulator CLI is never
+        executed and no 503 is returned when it is unconfigured. The
+        returned `estimatedBytes` is exactly the figure `POST /api/v1/runs`
+        compares against the 16 MiB (`budgetBytes`) pre-flight cap,
+        including an allowance for the trailing `run_summary` record.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [schematic]
+              properties:
+                schematic:
+                  $ref: "#/components/schemas/Schematic"
+                scenario:
+                  $ref: "#/components/schemas/Scenario"
+            examples:
+              withScenario:
+                summary: Estimate a five-day run
+                value:
+                  schematic:
+                    schemaVersion: "1.0"
+                    grid: { columns: 128, rows: 128, coordinateSystem: zero-based }
+                    blocks:
+                      - id: source
+                        name: Source
+                        position: { column: 0, row: 0 }
+                        config:
+                          capacityPerMinute: 60
+                          enabled: true
+                          parts:
+                            - { type: source, item: metal-blank, quantityPerCycle: 3, intervalTicks: 1 }
+                    connections: []
+                  scenario: { horizonDays: 5 }
+      responses:
+        "200":
+          description: The output-size estimate and the budget it is judged against.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EstimateResult"
+              example:
+                estimatedBytes: 12345
+                budgetBytes: 16777216
+        "400":
+          description: The request does not match the schematic/scenario format (same validation as runs).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: The request carries an `Origin` header that is not allowed (CORS).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: No route matches the requested path.
+          content:
+            text/plain:
+              schema:
+                type: string
+        "405":
+          description: The path exists but the method is not POST.
+          content:
+            text/plain:
+              schema:
+                type: string
+        "413":
+          description: The request body exceeds the 1 MiB middleware limit.
           content:
             application/json:
               schema:
@@ -269,11 +388,23 @@ paths:
               schema:
                 type: string
         "422":
-          description: The schematic failed material-flow verification.
+          description: |
+            The schematic failed material-flow verification (or the CLI
+            reported structured parse diagnostics). `errors` are
+            structured `{severity, path, message, blockId?}` objects —
+            `blockId` attributes the diagnostic to the offending block
+            where known (BREAKING since U8: previously plain strings).
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/VerificationResult"
+              example:
+                valid: false
+                errors:
+                  - severity: error
+                    path: "$.blocks[1]"
+                    message: 'Destination "Destination" cannot be reached with its configured item.'
+                    blockId: destination
         "413":
           description: The request body exceeds the middleware size limit.
           content:
@@ -305,8 +436,44 @@ components:
           type: string
         errors:
           type: array
+          description: |
+            Structured diagnostics (BREAKING since U8: these were plain
+            strings before). Each entry is a Diagnostic object; `blockId`
+            is present only when the producer knows the offending block.
           items:
-            type: string
+            $ref: "#/components/schemas/Diagnostic"
+    Diagnostic:
+      type: object
+      additionalProperties: false
+      required: [severity, path, message]
+      properties:
+        severity:
+          type: string
+          enum: [error, warning, info]
+        path:
+          type: string
+          minLength: 1
+          description: JSON-path-style location, e.g. "$.blocks[1]" or "$.scenario.calendars[0].blockId"; "$" when no narrower path is known.
+        message:
+          type: string
+          minLength: 1
+        blockId:
+          type: string
+          minLength: 1
+          description: Offending schematic block id, when known. Omitted (never null) otherwise.
+    EstimateResult:
+      type: object
+      additionalProperties: false
+      required: [estimatedBytes, budgetBytes]
+      properties:
+        estimatedBytes:
+          type: integer
+          minimum: 0
+          description: Conservative upper-bound estimate of the run's NDJSON output bytes, using the same estimator as the run pre-flight check.
+        budgetBytes:
+          type: integer
+          const: 16777216
+          description: The 16 MiB output budget runs are judged against.
     Schematic:
       type: object
       additionalProperties: false
@@ -466,7 +633,7 @@ components:
             Demo events must never be presented as simulator output.
         events:
           type: array
-          description: "Ordered simulation events from CLI stdout (`source: simulator`), or synthesized demo/sample events when the CLI output is empty (`source: demo`)."
+          description: "Ordered simulation events from CLI stdout (`source: simulator`; exactly one trailing `run_summary` record is last), or synthesized demo/sample events when the CLI output is empty (`source: demo`; no `run_summary`)."
           items:
             $ref: "#/components/schemas/SimulationEvent"
     SimulationEvent:
@@ -501,6 +668,7 @@ components:
             - stock_changed
             - stock_out
             - day_snapshot
+            - run_summary
         payload:
           description: Payload shape is specific to the associated event type.
           oneOf:
@@ -517,6 +685,7 @@ components:
             - $ref: "#/components/schemas/StockChangedPayload"
             - $ref: "#/components/schemas/StockOutPayload"
             - $ref: "#/components/schemas/DaySnapshotPayload"
+            - $ref: "#/components/schemas/RunSummaryPayload"
     OrderReleasedPayload:
       type: object
       additionalProperties: false
@@ -668,8 +837,9 @@ components:
           description: Optional; must not be before releaseDay.
         priority:
           type: integer
-          minimum: -9007199254740991
-          maximum: 9007199254740991
+          minimum: -2147483648
+          maximum: 2147483647
+          description: Must fit in a signed 32-bit integer (the CLI narrows priority to int32); out-of-range values are 400.
     ScenarioCalendar:
       type: object
       additionalProperties: false
@@ -678,7 +848,7 @@ components:
         blockId:
           type: string
           minLength: 1
-          description: Must reference a block id in the schematic (400 otherwise); blockIds must be unique.
+          description: Must reference a block id in the schematic that has an enabled processor part (400 otherwise, mirroring the CLI compile rule that only such blocks get a compiled resource); blockIds must be unique.
         periodDays:
           type: integer
           minimum: 1
@@ -763,6 +933,135 @@ components:
           type: integer
           minimum: 0
           maximum: 9007199254740991
+    RunSummaryPayload:
+      type: object
+      additionalProperties: false
+      required: [kpis, meta]
+      description: |
+        Payload of the single trailing `run_summary` record that ends
+        every simulator stream (`source: simulator`): the C++-computed
+        KPI report for the post-warmup window `[warmupDays, horizonDays]`
+        plus run metadata. Demo streams (`source: demo`) never carry it.
+      properties:
+        kpis:
+          $ref: "#/components/schemas/RunSummaryKpis"
+        meta:
+          $ref: "#/components/schemas/RunSummaryMeta"
+    RunSummaryKpis:
+      type: object
+      additionalProperties: false
+      required: [windowStart, windowEnd, products, resources, buffers, meanWip, ordersCompleted, ordersLate, stockoutEvents]
+      properties:
+        windowStart:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+          description: KPI window start in days (the scenario warmupDays).
+        windowEnd:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+          description: KPI window end in days (the scenario horizonDays); >= windowStart.
+        products:
+          type: array
+          items:
+            $ref: "#/components/schemas/RunSummaryProduct"
+        resources:
+          type: array
+          items:
+            $ref: "#/components/schemas/RunSummaryResource"
+        buffers:
+          type: array
+          items:
+            $ref: "#/components/schemas/RunSummaryBuffer"
+        meanWip:
+          type: number
+          minimum: 0
+          description: Mean in-process jobs over the window.
+        ordersCompleted:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        ordersLate:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        stockoutEvents:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+    RunSummaryProduct:
+      type: object
+      additionalProperties: false
+      required: [product, completed, throughputPerTick, meanCycleTime, p95CycleTime]
+      properties:
+        product: { type: string, minLength: 1 }
+        completed:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        throughputPerTick: { type: number, minimum: 0 }
+        meanCycleTime: { type: number, minimum: 0 }
+        p95CycleTime: { type: number, minimum: 0 }
+    RunSummaryResource:
+      type: object
+      additionalProperties: false
+      required: [resource, utilization, downtimeFraction, jobsProcessed]
+      properties:
+        resource: { type: string, minLength: 1 }
+        utilization: { type: number, minimum: 0, maximum: 1 }
+        downtimeFraction: { type: number, minimum: 0, maximum: 1 }
+        jobsProcessed:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+    RunSummaryBuffer:
+      type: object
+      additionalProperties: false
+      required: [buffer, meanLevel, maxLevel, meanWait]
+      properties:
+        buffer: { type: string, minLength: 1 }
+        meanLevel: { type: number, minimum: 0 }
+        maxLevel:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        meanWait: { type: number, minimum: 0 }
+    RunSummaryMeta:
+      type: object
+      additionalProperties: false
+      required: [seed, horizonDays, warmupDays, eventsProcessed, modelHash, scenarioHash, libraryVersion]
+      properties:
+        seed:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        horizonDays:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        warmupDays:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+          description: Must satisfy warmupDays < horizonDays.
+        eventsProcessed:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+          description: Simulation log records processed (excluding day_snapshot records and this run_summary record itself).
+        modelHash:
+          type: string
+          pattern: "^[0-9a-f]{16}$"
+          description: FNV-1a hash of the compiled factory model.
+        scenarioHash:
+          type: string
+          pattern: "^[0-9a-f]{16}$"
+          description: FNV-1a hash of the scenario (seed, horizon, warmup, orders, ...).
+        libraryVersion:
+          type: string
+          minLength: 1
+          description: Simulator library version constant (currently "1.0.0"), stamped by the C++ finish() path.
     ApiError:
       type: object
       additionalProperties: false

@@ -104,8 +104,19 @@ flow_trace trace_flow(const schematic &model, block_ref start,
   return result;
 }
 
-std::vector<std::string> verify_flow(const schematic &model) {
-  std::vector<std::string> errors;
+[[nodiscard]] std::string block_path(const schematic &model,
+                                     block_ref block) {
+  std::size_t index = 0;
+  for (const schematic_block &candidate : model.blocks) {
+    if (&candidate == block)
+      return "$.blocks[" + std::to_string(index) + "]";
+    ++index;
+  }
+  return "$.blocks";
+}
+
+std::vector<verify_diagnostic> verify_flow(const schematic &model) {
+  std::vector<verify_diagnostic> errors;
   std::vector<std::pair<block_ref, std::string>> sources;
   std::vector<std::pair<block_ref, std::string>> sinks;
   std::vector<std::pair<block_ref,
@@ -116,8 +127,11 @@ std::vector<std::string> verify_flow(const schematic &model) {
     if (!block.config.enabled)
       continue;
     if (block.config.capacity_per_minute <= 0.0)
-      errors.push_back("Enabled block \"" + block.name +
-                       "\" must have positive capacity per minute.");
+      errors.push_back(verify_diagnostic{
+          "error", block_path(model, &block) + ".config.capacityPerMinute",
+          "Enabled block \"" + block.name +
+              "\" must have positive capacity per minute.",
+          block.id});
     for (const auto &part : block.config.parts) {
       if (const auto *source =
               std::get_if<schematic_block_config::source_part>(&part))
@@ -133,9 +147,14 @@ std::vector<std::string> verify_flow(const schematic &model) {
   }
 
   if (sources.empty())
-    errors.emplace_back("Add at least one enabled Source that produces material.");
+    errors.push_back(verify_diagnostic{
+        "error", "$.blocks",
+        "Add at least one enabled Source that produces material.", std::nullopt});
   if (sinks.empty())
-    errors.emplace_back("Add at least one enabled Destination that consumes product.");
+    errors.push_back(verify_diagnostic{
+        "error", "$.blocks",
+        "Add at least one enabled Destination that consumes product.",
+        std::nullopt});
   if (sources.empty() || sinks.empty())
     return errors;
 
@@ -147,36 +166,52 @@ std::vector<std::string> verify_flow(const schematic &model) {
     reached_destinations.insert(trace.destinations.begin(),
                                 trace.destinations.end());
     if (trace.destinations.empty())
-      errors.push_back("Source \"" + source->name +
-                       "\" has no directed, material-compatible route to a Destination.");
+      errors.push_back(verify_diagnostic{
+          "error", block_path(model, source),
+          "Source \"" + source->name +
+              "\" has no directed, material-compatible route to a Destination.",
+          source->id});
   }
 
   for (const auto &[sink, item] : sinks) {
     if (!reached_destinations.contains({sink->id, item}))
-      errors.push_back("Destination \"" + sink->name +
-                       "\" cannot be reached with its configured item.");
+      errors.push_back(verify_diagnostic{
+          "error", block_path(model, sink),
+          "Destination \"" + sink->name +
+              "\" cannot be reached with its configured item.",
+          sink->id});
   }
 
   for (const auto &[processor_block, processor] : processors) {
     if (!reached_processors.contains(
             {processor_block->id, processor->input_item})) {
-      errors.push_back("Assembler \"" + processor_block->name +
-                       "\" cannot be reached with its configured input material.");
+      errors.push_back(verify_diagnostic{
+          "error", block_path(model, processor_block),
+          "Assembler \"" + processor_block->name +
+              "\" cannot be reached with its configured input material.",
+          processor_block->id});
       continue;
     }
     if (trace_flow(model, processor_block, processor->output_item)
             .destinations.empty())
-      errors.push_back("Assembler \"" + processor_block->name +
-                       "\" output has no material-compatible route to a Destination.");
+      errors.push_back(verify_diagnostic{
+          "error", block_path(model, processor_block),
+          "Assembler \"" + processor_block->name +
+              "\" output has no material-compatible route to a Destination.",
+          processor_block->id});
   }
   return errors;
 }
 
 } // namespace
 
-std::vector<std::string> verify_schematic(const schematic &model) {
-  std::vector<std::string> errors = verify_flow(model);
-  for (const schematic_connection &connection : model.connections) {
+std::vector<verify_diagnostic>
+verify_schematic_structured(const schematic &model) {
+  std::vector<verify_diagnostic> errors = verify_flow(model);
+  for (std::size_t connection_index = 0;
+       connection_index < model.connections.size(); ++connection_index) {
+    const schematic_connection &connection =
+        model.connections[connection_index];
     const auto from = std::find_if(
         model.blocks.begin(), model.blocks.end(),
         [&](const schematic_block &block) {
@@ -207,9 +242,21 @@ std::vector<std::string> verify_schematic(const schematic &model) {
           return !item.empty() && accepts_item(&*to, item);
         });
     if (!compatible)
-      errors.push_back("Connection \"" + connection.id +
-                       "\" does not carry an item accepted by its destination.");
+      errors.push_back(verify_diagnostic{
+          "error",
+          "$.connections[" + std::to_string(connection_index) + "]",
+          "Connection \"" + connection.id +
+              "\" does not carry an item accepted by its destination.",
+          connection.to});
   }
+  return errors;
+}
+
+std::vector<std::string> verify_schematic(const schematic &model) {
+  std::vector<std::string> errors;
+  for (const verify_diagnostic &diagnostic :
+       verify_schematic_structured(model))
+    errors.push_back(diagnostic.message);
   return errors;
 }
 

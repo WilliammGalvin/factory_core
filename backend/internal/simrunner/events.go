@@ -16,6 +16,11 @@ func ParseEventStream(data []byte) ([]json.RawMessage, error) {
 	var previousSequence int64 = -1
 	var previousTime int64
 	lineNumber := 0
+	// run_summary (U8): at most one record, and it must be the final
+	// non-empty line of the stream. It is not required here: demo
+	// streams (synthesized in Go) carry none, and presence in a real
+	// CLI stream is pinned by the C++ golden test.
+	sawRunSummary := false
 
 	for scanner.Scan() {
 		lineNumber++
@@ -50,6 +55,14 @@ func ParseEventStream(data []byte) ([]json.RawMessage, error) {
 		}
 		if err := simdomain.ValidateEventPayload(eventType, record["payload"]); err != nil {
 			return nil, fmt.Errorf("invalid event payload on line %d: %w", lineNumber, err)
+		}
+		if eventType == "run_summary" {
+			if sawRunSummary {
+				return nil, fmt.Errorf("duplicate run_summary record on line %d", lineNumber)
+			}
+			sawRunSummary = true
+		} else if sawRunSummary {
+			return nil, fmt.Errorf("run_summary record on line %d is not the final event", lineNumber)
 		}
 
 		previousSequence = sequence

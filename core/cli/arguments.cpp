@@ -17,6 +17,13 @@ argument_result parse_arguments(const std::vector<std::string_view> &values) {
       continue;
     }
 
+    if (values[i] == "--diagnostics-json") {
+      if (result.diagnostics_json)
+        return {{}, "--diagnostics-json may only be specified once"};
+      result.diagnostics_json = true;
+      continue;
+    }
+
     if (values[i] == "--layout-stdin") {
       if (result.layout_stdin)
         return {{}, "--layout-stdin may only be specified once"};
@@ -44,7 +51,8 @@ argument_result parse_arguments(const std::vector<std::string_view> &values) {
     return {{}, "missing required argument: --layout-json or --layout-stdin"};
 
   if (result.show_help &&
-      (result.layout_json || result.layout_stdin || result.verify))
+      (result.layout_json || result.layout_stdin || result.verify ||
+       result.diagnostics_json))
     return {{}, "--help cannot be combined with any other argument"};
 
   return {std::move(result), {}};
