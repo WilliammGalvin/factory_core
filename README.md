@@ -54,11 +54,21 @@ cp apps/web/.env.example apps/web/.env.local
 pnpm dev:web
 ```
 
-Open `http://localhost:3000`, choose **Load sample**, switch to **Run**, and
-press **Play**. The design and saved block/part configurations are stored in
-browser local storage. For the production web build, run `pnpm build:web` and
-then `pnpm start` from `frontend`; keep the Go API running with the same
-allowed origin.
+Open `http://localhost:3000`, choose **Load sample**, open the **Schedule** tab
+to set a short horizon (for example 5 days) and any orders, then switch to
+**Run**. Playback is day-based: at 1× it advances one simulated day per
+second, and the day label, grid, inspector, stacks, and results stay in sync.
+**View events** shows the replayed log, **Stacks** opens small multiples per
+buffer, and **Results** opens the orders/quality/utilization/stock-out board;
+the results strip above the grid keeps the headline totals visible. The design
+and saved block/part configurations are stored in browser local storage.
+Keyboard shortcuts: **Space**/**K** play-pause, **←**/**→** (or
+**,**/**.**) step days, and **Home**/**End** jump to the ends while the run
+bar is focused; the grid has arrow-key navigation, **Enter**/**Space** wiring
+or placement, and **Delete** removal. The **Keyboard shortcuts** dialog lists
+the full map. For the production web build, run `pnpm build:web` and then
+`pnpm start` from `frontend`; keep the Go API running with the same allowed
+origin.
 
 ## Frontend run API
 
@@ -87,23 +97,36 @@ API directly, with CORS restricted to `FACTORY_ALLOWED_ORIGIN`. The provided
 to `frontend/apps/web/.env.local`.
 
 The CLI runs the simulation and writes one event per stdout NDJSON line, with
-`seq`, simulation `time` (in days: the simulation time unit is one day),
-event `type`, and a type-specific `payload`; diagnostics belong on stderr.
-After each simulated day's events it emits one `day_snapshot` line with the
-end-of-day buffer, resource, and job state. Go validates the complete stream
-and returns it as an `events` array for the frontend timeline, with `source`
-set to `simulator`. Only if the CLI emits no events at all does the Go API
-fall back to a deterministic sample production cycle, marked
-`source: demo`; clients use `source` to tell real simulator output from demo
-playback. A run request may carry a `scenario` (`horizonDays`, `warmupDays`,
+`seq`, simulation `time` (in days), event `type`, and a type-specific
+`payload`; diagnostics belong on stderr. After each simulated day it emits one
+`day_snapshot` line with the end-of-day buffer, resource, and job state, and a
+simulator stream ends with exactly one trailing `run_summary` record carrying
+the C++-computed post-warmup KPI report plus run metadata (seed, horizon,
+warmup, hashes). Go validates the complete stream and returns it as an
+`events` array, with `source` set to `simulator`. Only if the CLI emits no
+events at all does the Go API fall back to a deterministic sample production
+cycle, marked `source: demo`; clients use `source` to tell real simulator
+output from demo playback (a demo stream has no `run_summary` or day
+snapshots). A run request may carry a `scenario` (`horizonDays`, `warmupDays`,
 `seed`, `orders`, `calendars`; defaults 365 days, 0, seed 1, empty orders and
 calendars), which Go validates and forwards to the CLI wrapped in a
-`{"schematic": ..., "scenario": ...}` envelope. Runs whose estimated (or
-actual) NDJSON output exceeds the 16 MiB output budget are rejected with
-`413` without being presented as results. The frontend library validates that
-response and provides a playback state model; its UI supports play/pause,
-restart, seeking, and 0.25x–4x speed. At 1x, playback advances 10 simulation
-ticks per real second.
+`{"schematic": ..., "scenario": ...}` envelope. `POST /api/v1/runs/estimate`
+applies the same validation and returns `{estimatedBytes, budgetBytes}` from
+the Go pre-flight estimator without executing; runs whose estimated or actual
+NDJSON output exceeds the 16 MiB budget are rejected with `413`. Verification
+and run diagnostics are structured `{severity, path, message, blockId?}`
+objects (a verify failure maps to `422`), so the UI lists each problem and
+links entries to their block.
+
+The frontend library validates that response and provides a day-based playback
+model: 0.25x–4x speeds, 1 simulated day per real second at 1x, and seeking
+that snaps to whole days with the slider and day label sharing the last
+snapshot day as their maximum. The editor adds a Schedule surface
+(horizon/warmup/seed, orders, working days), a run-output budget meter driven
+by the estimate endpoint, a results strip and results board (orders, scrap,
+utilization, stock-outs, WIP), and small-multiple stacks charts. Wire shapes
+live in [backend/openapi.yaml](backend/openapi.yaml); the layer map is in
+[docs/architecture.md](docs/architecture.md#13-frontend-integration-brief).
 
 ## C++ schematic CLI
 

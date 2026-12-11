@@ -25,11 +25,15 @@ test("demo path: load sample, save, run, and replay events", async ({
     .click();
   const playback = page.getByRole("region", { name: "Simulation playback" });
   await expect(playback).toBeVisible({ timeout: 60_000 });
+  // Real simulator streams start at day 0 with no events yet; step into day 1
+  // so the events dialog has played events to show. (The pre-overhaul demo
+  // fallback emitted an order at time 0, which a real run does not.)
+  await playback.getByRole("button", { name: "Next day" }).click();
   await playback.getByRole("button", { name: /View events/ }).click();
   const eventsDialog = page.getByRole("dialog", { name: "Replayed events" });
   await expect(eventsDialog).toBeVisible();
   const events = eventsDialog.getByLabel("Replayed simulation events");
-  await expect(events).toContainText("Order released");
+  await expect(events).toContainText("Stock out");
   await eventsDialog.getByRole("button", { name: "Close replayed events" }).click();
   await expect(eventsDialog).toBeHidden();
 
@@ -121,6 +125,115 @@ test("demo path: load sample, save, run, and replay events", async ({
     page.getByRole("region", { name: "Simulation playback" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Exit full screen grid" }).click();
+});
+
+// Overhaul golden path (U11): schedule -> simulator run -> day seek ->
+// stacks -> results -> keyboard playback. Same server assumptions as
+// playwright.config.ts. The horizons stay tiny so the run is quick, and
+// every assertion is deterministic (no timing thresholds beyond polling
+// for the day counter to advance while playing).
+test("overhaul path: schedule, run, seek, stacks, results, keyboard", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load sample" }).click();
+  await page.getByRole("button", { name: "Replace grid" }).click();
+
+  // Schedule surface: short horizon plus one seeded order. Blank numeric
+  // fields would use backend defaults; setting horizon 5 keeps the run fast.
+  await page.getByRole("button", { name: "Schedule", exact: true }).click();
+  await page.getByLabel("Horizon days").fill("5");
+  await page.getByRole("button", { name: "Add order" }).click();
+  await page.getByLabel("Order 1 item").fill("finished-widget");
+  await page.getByLabel("Order 1 quantity").fill("2");
+  await page.getByLabel("Order 1 due day").fill("4");
+  await expect(page.getByLabel("Horizon days")).toHaveValue("5");
+  // AE5: the budget meter appears once the estimate endpoint answers.
+  await expect(
+    page.getByRole("meter", { name: "Estimated run output budget" }),
+  ).toBeVisible({ timeout: 15_000 });
+
+  await page
+    .getByRole("group", { name: "Simulation mode" })
+    .getByRole("button", { name: "Run" })
+    .click();
+  const playback = page.getByRole("region", { name: "Simulation playback" });
+  await expect(playback).toBeVisible({ timeout: 60_000 });
+
+  // Provenance: real simulator output never carries the demo badge, and
+  // the results strip reports backend-computed KPIs from run_summary.
+  await expect(playback.getByText("Demo/sample events")).toHaveCount(0);
+  const overview = page.getByRole("region", { name: "Run results overview" });
+  await expect(overview).toBeVisible();
+  await expect(overview).toContainText("0 done · 0 late");
+  await expect(overview).toContainText("backend-computed");
+
+  // Day seek: the label moves and the grid carries that day's stock-out
+  // badge (AE3). Day 1's stream has stock-outs at the assembler input.
+  const dayLabel = playback.getByText(/^Day \d+ \/ \d+$/).first();
+  await expect(dayLabel).toBeVisible();
+  const dayBefore = ((await dayLabel.textContent()) ?? "").trim();
+  await playback.getByRole("button", { name: "Next day" }).click();
+  await expect
+    .poll(async () => ((await dayLabel.textContent()) ?? "").trim())
+    .not.toBe(dayBefore);
+  await expect(
+    page.locator('[data-simulation-block][data-block-id="assembler"]'),
+  ).toHaveAttribute("aria-label", /stock-outs/);
+
+  // Stacks dialog: small multiples render one panel per snapshot buffer.
+  await playback.getByRole("button", { name: "Stacks over time" }).click();
+  const stacksDialog = page.getByRole("dialog", { name: "Stacks over time" });
+  await expect(stacksDialog).toBeVisible();
+  await expect(
+    stacksDialog.getByRole("group", { name: "Chart scale" }),
+  ).toBeVisible();
+  await expect(
+    stacksDialog.getByRole("img", { name: /buffer level in units/ }).first(),
+  ).toBeVisible({ timeout: 15_000 });
+  await stacksDialog
+    .getByRole("button", { name: "Close stacks over time" })
+    .click();
+  await expect(stacksDialog).toBeHidden();
+
+  // Results board: the seeded order is listed, and the completed count
+  // agrees with the backend summary (0 completed; fulfilled 0/2).
+  await playback.getByRole("button", { name: "Results" }).click();
+  const resultsDialog = page.getByRole("dialog", { name: "Run results" });
+  await expect(resultsDialog).toBeVisible();
+  await expect(
+    resultsDialog.getByRole("heading", { name: "Orders" }),
+  ).toBeVisible();
+  await expect(resultsDialog).toContainText(
+    "0 completed · 0 late · 1 open",
+  );
+  await expect(
+    resultsDialog.getByRole("rowheader", { name: "order-1" }),
+  ).toBeVisible();
+  await expect(resultsDialog).toContainText("0/2");
+  await resultsDialog
+    .getByRole("button", { name: "Close run results" })
+    .click();
+  await expect(resultsDialog).toBeHidden();
+
+  // Keyboard playback: Space/K toggle play/pause on the focused run bar,
+  // and the day counter advances while playing (1 day/sec at 1x).
+  await playback.focus();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Space");
+  await expect(
+    playback.getByRole("button", { name: "Pause replay" }),
+  ).toBeVisible();
+  const playingFrom = ((await dayLabel.textContent()) ?? "").trim();
+  await expect
+    .poll(async () => ((await dayLabel.textContent()) ?? "").trim(), {
+      timeout: 5_000,
+    })
+    .not.toBe(playingFrom);
+  await page.keyboard.press("k");
+  await expect(
+    playback.getByRole("button", { name: "Play replay" }),
+  ).toBeVisible();
 });
 
 test("dark mode applies without breaking the editor", async ({ page }) => {

@@ -290,10 +290,10 @@ CORS is exact-match against `FACTORY_ALLOWED_ORIGIN` (unset rejects any `Origin`
 
 ## 13. Frontend integration (brief)
 
-The frontend consumes the validated stream; it computes no simulation outcomes.
+The frontend consumes the validated stream; client analytics aggregate wire data only and compute no simulation outcomes.
 
-- `@orbit/sim-view` (pure TypeScript): schematic/scenario types and serialization, strict run-response validation (including composite `day_snapshot` payloads), the playback state machine (1 day/sec at 1×, speeds 0.25–4×, seek clamps to whole days), and `daily-state.ts` derivations (`buildDayIndex`, `getSnapshotAtDay`, `getStacksOverTime`) — all unit-tested without a DOM.
-- `@orbit/simulation-ui` (React): the editor (storage/transport injectable via props, localStorage by default), the grid — which derives machine states, per-job WIP markers, and buffer levels from the day's snapshot when present, falling back to event replay for demo streams — the run bar with day stepping, the per-day inspector section, and the stacks-over-time chart.
+- `@orbit/sim-view` (pure TypeScript): schematic/scenario types and serialization, strict run-response validation (including composite `day_snapshot` and trailing `run_summary` payloads), the day-based playback state machine (1 day/sec at 1×, speeds 0.25–4×, seek clamps to whole days), memoized `daily-state.ts` derivations (`buildDayIndex`, `getSnapshotAtDay`, `getStacksOverTime`), and `analytics.ts` results (orders board, scrap/yield, utilization/downtime, stock-outs, WIP, push production). Backend `run_summary` KPIs are preferred over client derivations where present; demo streams fall back to the derivations.
+- `@orbit/simulation-ui` (React): the editor (storage/transport injected via the `storage`/`fetchFn` props, localStorage/global fetch by default) with a dedicated Schedule surface (horizon/warmup/seed, orders, working-day calendars) and an estimate-driven output budget meter; the operating grid (day-snapshot machine states, buffer fills, per-job WIP markers, per-day stock-out/scrap badges); the run bar (day stepping, keyboard play/pause/seek, budget meter) with events, results-board, and small-multiple stacks dialogs; the per-day inspector; and a keyboard-operable, responsive layout. Design tokens ship as the package's `tokens.css` subpath instead of demo-app CSS overrides.
 - `apps/web` is a thin Next.js shell that injects endpoints; it contains no simulation logic.
 
 ## 14. Performance and memory profile
@@ -322,7 +322,7 @@ Each layer is buildable and consumable separately: C++ targets (`factory::kernel
 | Go | `cd backend && go test ./...` | Validators, contract fixtures, stream validation, budget, handlers, CORS |
 | Frontend | `cd frontend && pnpm test` | Playback, daily-state derivations, model/storage/schedule, formatting |
 | Types | `cd frontend && pnpm typecheck` | Cross-package type contract |
-| E2E | Playwright smoke (servers running) | Sample → save → run → day scrub → events dialog |
+| E2E | Playwright smoke (servers running) | Sample → schedule → run → day seek → events/stacks/results → keyboard |
 | Bench | `core/build/bench/factory_bench testdata/schematics/valid-full.json` | 365-day time/events/bytes/RSS |
 
 `make test` runs the first four rows.

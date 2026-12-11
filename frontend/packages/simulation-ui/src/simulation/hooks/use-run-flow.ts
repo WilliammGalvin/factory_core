@@ -280,8 +280,13 @@ export interface RunEstimateController {
   refresh(request: SimulationRunRequest): void;
   /** Cancel the pending debounce and any in-flight request. */
   cancel(): void;
-  /** Permanent cleanup for unmount. */
+  /** Cleanup for unmount: stop pending work until (if ever) reactivated. */
   dispose(): void;
+  /**
+   * Re-enable a controller after a dev-only StrictMode effect replay
+   * (`setup → cleanup → setup`) invokes `dispose` without a real unmount.
+   */
+  activate(): void;
   getState(): RunEstimateState;
 }
 
@@ -398,6 +403,9 @@ export function createRunEstimateController(options: {
     cancel() {
       clearTimer();
       abort();
+    },
+    activate() {
+      disposed = false;
     },
     dispose() {
       disposed = true;
@@ -671,7 +679,13 @@ export function useRunFlow({
   );
 
   useEffect(() => () => lifecycle.dispose(), [lifecycle]);
-  useEffect(() => () => estimateController.dispose(), [estimateController]);
+  useEffect(() => {
+    // StrictMode dev replays effects (setup → cleanup → setup) on the same
+    // controller instance; without reactivation the estimate would stay
+    // permanently disposed and the budget meter would never appear.
+    estimateController.activate();
+    return () => estimateController.dispose();
+  }, [estimateController]);
 
   // Debounced output-size estimate on model/schedule edits. Invalid
   // schedules hide the meter (runs are blocked until they are fixed)
