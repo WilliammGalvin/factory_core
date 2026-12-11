@@ -1,0 +1,4 @@
+add_library(factory_engine STATIC rng.cpp recorder.cpp)
+add_library(factory::engine ALIAS factory_engine)
+target_include_directories(factory_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(factory_engine PUBLIC factory_model)

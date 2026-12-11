@@ -1,3 +1,7 @@
+add_executable(factory_engine_test engine_test.cpp)
+target_link_libraries(factory_engine_test PRIVATE factory_engine)
+add_test(NAME factory_engine_test COMMAND factory_engine_test)
+
 add_executable(factory_schematic_test schematic_test.cpp)
 target_link_libraries(factory_schematic_test PRIVATE factory::core factory_cli_arguments)
 add_test(NAME factory_schematic_test COMMAND factory_schematic_test)
