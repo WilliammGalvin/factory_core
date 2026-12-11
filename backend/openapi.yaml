@@ -31,6 +31,24 @@ paths:
       responses:
         "204":
           description: The process is alive. No readiness guarantee.
+        "403":
+          description: The request carries an `Origin` header that is not allowed (CORS).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: No route matches the requested path.
+          content:
+            text/plain:
+              schema:
+                type: string
+        "405":
+          description: The path exists but the method is not GET.
+          content:
+            text/plain:
+              schema:
+                type: string
   /api/v1/runs:
     post:
       operationId: runSchematic
@@ -65,12 +83,38 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiError"
+        "403":
+          description: The request carries an `Origin` header that is not allowed (CORS).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: No route matches the requested path.
+          content:
+            text/plain:
+              schema:
+                type: string
+        "405":
+          description: The path exists but the method is not POST.
+          content:
+            text/plain:
+              schema:
+                type: string
         "413":
           description: The request body exceeds the middleware size limit.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiError"
+        "422":
+          description: |
+            The schematic failed verification in run mode; the CLI
+            reported verification diagnostics (exit 1) instead of running.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerificationResult"
         "500":
           description: The simulator CLI failed while running the schematic.
           content:
@@ -112,6 +156,24 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiError"
+        "403":
+          description: The request carries an `Origin` header that is not allowed (CORS).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: No route matches the requested path.
+          content:
+            text/plain:
+              schema:
+                type: string
+        "405":
+          description: The path exists but the method is not POST.
+          content:
+            text/plain:
+              schema:
+                type: string
         "422":
           description: The schematic failed material-flow verification.
           content:

@@ -8,7 +8,13 @@ std::vector<diagnostic> validate(const factory_def &model, const scenario &s) {
   return {};
 }
 
-bool has_errors(std::span<const diagnostic> diagnostics) { return false; }
+bool has_errors(std::span<const diagnostic> diagnostics) {
+  for (const diagnostic &diagnostic : diagnostics) {
+    if (diagnostic.sev == severity::error)
+      return true;
+  }
+  return false;
+}
 
 run_report run(const factory_def &model, const scenario &s,
                const run_options &opts) {

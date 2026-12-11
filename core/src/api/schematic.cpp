@@ -24,12 +24,15 @@ struct json_value {
   value_type value;
 };
 
+constexpr std::size_t maximum_json_nesting_depth = 256;
+constexpr std::size_t maximum_schematic_bytes = 16 * 1024 * 1024;
+
 class json_parser {
 public:
   explicit json_parser(std::string_view input) : _input(input) {}
 
   json_value parse() {
-    json_value result = _parse_value();
+    json_value result = _parse_value(0);
     _skip_whitespace();
     if (_position != _input.size())
       _fail("unexpected characters after JSON value");
@@ -62,16 +65,20 @@ private:
     return true;
   }
 
-  json_value _parse_value() {
+  json_value _parse_value(std::size_t depth) {
     _skip_whitespace();
     if (_position == _input.size())
       _fail("expected a JSON value");
 
     switch (_input[_position]) {
     case '{':
-      return json_value{_parse_object()};
+      if (depth >= maximum_json_nesting_depth)
+        _fail("maximum JSON nesting depth exceeded");
+      return json_value{_parse_object(depth)};
     case '[':
-      return json_value{_parse_array()};
+      if (depth >= maximum_json_nesting_depth)
+        _fail("maximum JSON nesting depth exceeded");
+      return json_value{_parse_array(depth)};
     case '"':
       return json_value{_parse_string()};
     case 't':
@@ -97,7 +104,7 @@ private:
     _position += literal.size();
   }
 
-  json_value::object _parse_object() {
+  json_value::object _parse_object(std::size_t depth) {
     ++_position;
     json_value::object result;
     if (_consume('}'))
@@ -110,7 +117,7 @@ private:
       std::string key = _parse_string();
       if (!_consume(':'))
         _fail("expected ':' after object key");
-      json_value value = _parse_value();
+      json_value value = _parse_value(depth + 1);
       if (!result.emplace(std::move(key), std::move(value)).second)
         _fail("duplicate object key");
       if (_consume('}'))
@@ -120,14 +127,14 @@ private:
     }
   }
 
-  json_value::array _parse_array() {
+  json_value::array _parse_array(std::size_t depth) {
     ++_position;
     json_value::array result;
     if (_consume(']'))
       return result;
 
     while (true) {
-      result.push_back(_parse_value());
+      result.push_back(_parse_value(depth + 1));
       if (_consume(']'))
         return result;
       if (!_consume(','))
@@ -635,6 +642,12 @@ schematic _parse_schematic(const json_value &root) {
 
 parse_result<schematic> parse_schematic(std::string_view json) {
   parse_result<schematic> result;
+  if (json.size() > maximum_schematic_bytes) {
+    result.diagnostics.push_back(
+        diagnostic{severity::error, "$",
+                   "schematic JSON exceeds the 16 MiB size limit"});
+    return result;
+  }
   try {
     result.value = _parse_schematic(json_parser{json}.parse());
   } catch (const std::exception &error) {

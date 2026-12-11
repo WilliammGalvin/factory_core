@@ -266,6 +266,56 @@ exit 1
 	}
 }
 
+func TestRunHandlerReturns422WhenCLIExitsOne(t *testing.T) {
+	cliPath := filepath.Join(t.TempDir(), "factory-cli")
+	script := `#!/bin/sh
+cat >/dev/null
+echo 'error: x' >&2
+exit 1
+`
+	if err := os.WriteFile(cliPath, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake CLI: %v", err)
+	}
+
+	api := &server{cliPath: cliPath, timeout: time.Second}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/runs",
+		strings.NewReader(`{"schematic":`+validSchematicJSON+`}`))
+	response := httptest.NewRecorder()
+	api.run(response, request)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("got status %d, want 422: %s", response.Code, response.Body.String())
+	}
+
+	var result verificationResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode run diagnostics response: %v", err)
+	}
+	if result.Valid || len(result.Errors) != 1 || result.Errors[0] != "x" {
+		t.Fatalf("unexpected run diagnostics: %#v", result)
+	}
+}
+
+func TestRunHandlerReturns500WhenCLIExitsWithOtherCodes(t *testing.T) {
+	cliPath := filepath.Join(t.TempDir(), "factory-cli")
+	script := `#!/bin/sh
+cat >/dev/null
+echo 'error: malformed schematic' >&2
+exit 2
+`
+	if err := os.WriteFile(cliPath, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake CLI: %v", err)
+	}
+
+	api := &server{cliPath: cliPath, timeout: time.Second}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/runs",
+		strings.NewReader(`{"schematic":`+validSchematicJSON+`}`))
+	response := httptest.NewRecorder()
+	api.run(response, request)
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("got status %d, want 500: %s", response.Code, response.Body.String())
+	}
+}
+
 func TestRunHandlerGeneratesDemoEventsWhenCLIEmitsNone(t *testing.T) {
 	cliPath := filepath.Join(t.TempDir(), "factory-cli")
 	if err := os.WriteFile(cliPath, []byte("#!/bin/sh\ncat >/dev/null\n"), 0o700); err != nil {

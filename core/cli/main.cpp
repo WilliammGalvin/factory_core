@@ -37,15 +37,26 @@ int main(int argc, char **argv) {
     return 0;
   }
 
+  constexpr std::size_t maximum_input_bytes = 16 * 1024 * 1024;
   std::string layout_json;
   if (parsed_arguments.value->layout_stdin) {
-    std::ostringstream input;
-    input << std::cin.rdbuf();
+    char buffer[8192];
+    while (std::cin) {
+      std::cin.read(buffer, sizeof(buffer));
+      const std::streamsize count = std::cin.gcount();
+      if (count <= 0)
+        break;
+      if (layout_json.size() >
+          maximum_input_bytes - static_cast<std::size_t>(count)) {
+        std::cerr << "error: schematic input exceeds the 16 MiB size limit\n";
+        return 2;
+      }
+      layout_json.append(buffer, static_cast<std::size_t>(count));
+    }
     if (std::cin.bad()) {
       std::cerr << "error: unable to read schematic from standard input\n";
       return 2;
     }
-    layout_json = input.str();
   } else {
     layout_json = *parsed_arguments.value->layout_json;
   }
@@ -58,14 +69,15 @@ int main(int argc, char **argv) {
     return 2;
   }
 
+  const std::vector<std::string> issues =
+      factory::verify_schematic(*parsed_schematic.value);
+  if (!issues.empty()) {
+    for (const std::string &issue : issues)
+      std::cerr << "error: " << issue << '\n';
+    return 1;
+  }
+
   if (parsed_arguments.value->verify) {
-    const std::vector<std::string> issues =
-        factory::verify_schematic(*parsed_schematic.value);
-    if (!issues.empty()) {
-      for (const std::string &issue : issues)
-        std::cerr << "error: " << issue << '\n';
-      return 1;
-    }
     std::cout << "Schematic verified: "
               << parsed_schematic.value->blocks.size() << " blocks, "
               << parsed_schematic.value->connections.size()

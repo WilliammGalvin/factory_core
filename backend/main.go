@@ -177,6 +177,18 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 
 	events, stderr, err := s.execute(r.Context(), payload)
 	if err != nil {
+		var exitError *exec.ExitError
+		if errors.As(err, &exitError) && exitError.ExitCode() == 1 {
+			diagnostics := strings.Split(strings.TrimSpace(stderr), "\n")
+			for index := range diagnostics {
+				diagnostics[index] = strings.TrimPrefix(diagnostics[index], "error: ")
+			}
+			writeJSON(w, http.StatusUnprocessableEntity, verificationResult{
+				Valid:  false,
+				Errors: diagnostics,
+			})
+			return
+		}
 		log.Printf("Simulator run failed: %v; stderr: %s", err, stderr)
 		writeError(w, http.StatusInternalServerError, simulatorError(err, stderr))
 		return

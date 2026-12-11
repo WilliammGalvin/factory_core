@@ -146,7 +146,12 @@ void append_event_payload(std::ostream &output, const log_payload &payload) {
 
 } // namespace
 
-parse_result<factory_def> parse_factory_def(std::string_view) { return {}; }
+parse_result<factory_def> parse_factory(std::string_view) {
+  parse_result<factory_def> result;
+  result.diagnostics.push_back(diagnostic{
+      severity::error, "$", "parse_factory is not implemented"});
+  return result;
+}
 
 parse_result<scenario> parse_scenario(std::string_view) { return {}; }
 

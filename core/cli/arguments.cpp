@@ -43,8 +43,9 @@ argument_result parse_arguments(const std::vector<std::string_view> &values) {
   if (!result.show_help && !result.layout_json && !result.layout_stdin)
     return {{}, "missing required argument: --layout-json or --layout-stdin"};
 
-  if (result.show_help && (result.layout_json || result.layout_stdin))
-    return {{}, "--help cannot be combined with a layout argument"};
+  if (result.show_help &&
+      (result.layout_json || result.layout_stdin || result.verify))
+    return {{}, "--help cannot be combined with any other argument"};
 
   return {std::move(result), {}};
 }
