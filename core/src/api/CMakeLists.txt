@@ -3,4 +3,4 @@ add_library(factory::core ALIAS factory_core)
 
 target_link_libraries(factory_core
     PUBLIC  factory_model
-    PRIVATE factory_kernel)
+    PRIVATE factory_kernel factory_engine)
