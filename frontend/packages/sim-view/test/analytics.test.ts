@@ -8,9 +8,19 @@ import {
   deriveThroughputSeries,
   deriveUtilization,
   deriveWipSeries,
+  formatMegabytes,
+  getBudgetFillPercent,
+  getBudgetTone,
   getWipAtDay,
+  preferRunKpis,
+  preferUtilization,
+  RUN_OUTPUT_BUDGET_BYTES,
 } from "../src/analytics";
-import type { DaySnapshotPayload, SimulationEvent } from "../src/run-events";
+import type {
+  DaySnapshotPayload,
+  RunSummaryPayload,
+  SimulationEvent,
+} from "../src/run-events";
 import type { SimulationSchedule } from "../src/simulation-model";
 
 let nextSeq = 0;
@@ -560,5 +570,126 @@ describe("derivation purity and memoization", () => {
     expect(derivePushProduction(events)).toEqual(
       derivePushProduction([...events]),
     );
+  });
+});
+
+const backendSummary: RunSummaryPayload = {
+  kpis: {
+    windowStart: 0,
+    windowEnd: 30,
+    products: [
+      {
+        product: "widget",
+        completed: 11,
+        throughputPerTick: 0.37,
+        meanCycleTime: 4.2,
+        p95CycleTime: 7.8,
+      },
+    ],
+    resources: [
+      {
+        resource: "Cutter",
+        utilization: 0.72,
+        downtimeFraction: 0.08,
+        jobsProcessed: 11,
+      },
+    ],
+    buffers: [
+      { buffer: "Cutter/in", meanLevel: 3.4, maxLevel: 8, meanWait: 1.9 },
+    ],
+    meanWip: 5.6,
+    ordersCompleted: 11,
+    ordersLate: 2,
+    stockoutEvents: 4,
+  },
+  meta: {
+    seed: 1,
+    horizonDays: 30,
+    warmupDays: 0,
+    eventsProcessed: 120,
+    modelHash: "0123456789abcdef",
+    scenarioHash: "fedcba9876543210",
+    libraryVersion: "1.0.0",
+  },
+};
+
+describe("backend KPI preference", () => {
+  it("prefers summary values for whole-run tiles when present", () => {
+    const results = deriveResults(events, schedule);
+    const preferred = preferRunKpis(results, backendSummary);
+    expect(preferred.source).toBe("backend");
+    expect(preferred.ordersCompleted).toBe(11);
+    expect(preferred.ordersLate).toBe(2);
+    expect(preferred.stockoutEvents).toBe(4);
+    expect(preferred.meanWip).toBe(5.6);
+    expect(preferred.products).toEqual(backendSummary.kpis.products);
+    expect(preferred.buffers).toEqual(backendSummary.kpis.buffers);
+    expect(preferred.meta).toEqual(backendSummary.meta);
+    // Per-day series stay client-derived (summary is whole-window only).
+    expect(results.throughputSeries.length).toBeGreaterThan(0);
+    expect(results.wipSeries.length).toBeGreaterThan(0);
+  });
+
+  it("falls back to derivations for demo/pre-U8 streams", () => {
+    const results = deriveResults(events, schedule);
+    const preferred = preferRunKpis(results);
+    expect(preferred.source).toBe("derived");
+    expect(preferred.ordersCompleted).toBe(results.orderTotals.completed);
+    expect(preferred.ordersLate).toBe(results.orderTotals.late);
+    expect(preferred.stockoutEvents).toBe(results.stockOuts.count);
+    expect(preferred.meanWip).toBeUndefined();
+    expect(preferred.products).toEqual([]);
+  });
+
+  it("prefers backend utilization/downtime and keeps derived snapshot extras", () => {
+    const results = deriveResults(events, schedule);
+    const preferred = preferUtilization(results, backendSummary);
+    expect(preferred).toHaveLength(1);
+    expect(preferred[0]).toEqual({
+      resource: "Cutter",
+      utilization: 0.72,
+      downtimeFraction: 0.08,
+      jobsProcessed: 11,
+      snapshotDays: results.utilization[0].snapshotDays,
+      offShiftFraction: results.utilization[0].offShiftFraction,
+      idleFraction: results.utilization[0].idleFraction,
+      source: "backend",
+    });
+    expect(preferUtilization(results)).toEqual(
+      results.utilization.map((entry) => ({
+        resource: entry.resource,
+        utilization: entry.busyFraction,
+        downtimeFraction: entry.downFraction,
+        snapshotDays: entry.snapshotDays,
+        offShiftFraction: entry.offShiftFraction,
+        idleFraction: entry.idleFraction,
+        source: "derived",
+      })),
+    );
+  });
+});
+
+describe("budget meter bands", () => {
+  it("uses green below 50%, amber below 85%, red from 85%", () => {
+    const cases: Array<[number, string]> = [
+      [49, "green"],
+      [50, "amber"],
+      [84, "amber"],
+      [85, "red"],
+      [100, "red"],
+      [101, "red"],
+    ];
+    for (const [percent, tone] of cases) {
+      expect(getBudgetTone(percent, 100)).toBe(tone);
+    }
+    expect(getBudgetTone(RUN_OUTPUT_BUDGET_BYTES / 2)).toBe("amber");
+  });
+
+  it("clamps the fill and formats MB with one decimal", () => {
+    expect(getBudgetFillPercent(0, 100)).toBe(0);
+    expect(getBudgetFillPercent(50, 100)).toBe(50);
+    expect(getBudgetFillPercent(150, 100)).toBe(100);
+    expect(formatMegabytes(4.25 * 1024 * 1024)).toBe("4.3 MB");
+    expect(formatMegabytes(RUN_OUTPUT_BUDGET_BYTES)).toBe("16.0 MB");
   });
 });

@@ -3,12 +3,16 @@ import { describe, expect, it } from "vitest";
 import {
   createPlaybackState,
   deriveResults,
+  type RunSummaryPayload,
   type SimulationEvent,
   type SimulationSchedule,
 } from "@orbit/sim-view";
 import { ResultsBoard } from "../src/simulation/orders-board";
 import { ResultsStrip } from "../src/simulation/results-strip";
-import { SimulationRunBar } from "../src/simulation/simulation-run-bar";
+import {
+  RunBudgetMeter,
+  SimulationRunBar,
+} from "../src/simulation/simulation-run-bar";
 
 let nextSeq = 0;
 
@@ -192,5 +196,128 @@ describe("SimulationRunBar results surface", () => {
       />,
     );
     expect(html).toContain("disabled");
+  });
+});
+
+const backendSummary: RunSummaryPayload = {
+  kpis: {
+    windowStart: 0,
+    windowEnd: 20,
+    products: [
+      {
+        product: "widget",
+        completed: 9,
+        throughputPerTick: 0.45,
+        meanCycleTime: 3.2,
+        p95CycleTime: 6.4,
+      },
+    ],
+    resources: [
+      {
+        resource: "Cutter",
+        utilization: 0.8,
+        downtimeFraction: 0.1,
+        jobsProcessed: 9,
+      },
+    ],
+    buffers: [
+      { buffer: "Cutter/in", meanLevel: 2.5, maxLevel: 6, meanWait: 0.7 },
+    ],
+    meanWip: 4.2,
+    ordersCompleted: 9,
+    ordersLate: 3,
+    stockoutEvents: 7,
+  },
+  meta: {
+    seed: 7,
+    horizonDays: 20,
+    warmupDays: 0,
+    eventsProcessed: 88,
+    modelHash: "1111222233334444",
+    scenarioHash: "aaaabbbbccccdddd",
+    libraryVersion: "1.0.0",
+  },
+};
+
+describe("backend summary preference in results surfaces", () => {
+  it("shows backend headline KPIs and provenance in the overview strip", () => {
+    const html = renderToStaticMarkup(
+      <ResultsStrip
+        results={results}
+        currentTime={10}
+        summary={backendSummary}
+      />,
+    );
+    expect(html).toContain("9 done · 3 late");
+    expect(html).toContain("backend-computed · run total");
+    expect(html).toContain("7");
+    expect(html).toContain("Mean WIP");
+    expect(html).toContain("4.2");
+    expect(html).toContain("Headline KPIs are backend-computed");
+    // Derived per-day WIP still drives the "today" tile.
+    expect(html).toContain("today (day-end snapshot)");
+  });
+
+  it("renders backend product, resource, buffer, and meta rows on the board", () => {
+    const html = renderToStaticMarkup(
+      <ResultsBoard results={results} summary={backendSummary} />,
+    );
+    expect(html).toContain("Backend-computed KPIs");
+    expect(html).toContain("Throughput/tick");
+    expect(html).toContain("0.45");
+    expect(html).toContain("Utilization");
+    expect(html).toContain("Downtime");
+    expect(html).toContain("80.0%");
+    expect(html).toContain("10.0%");
+    expect(html).toContain("Buffer levels (whole window)");
+    expect(html).toContain("Mean level");
+    expect(html).toContain("2.5");
+    expect(html).toContain("seed 7");
+    expect(html).toContain("horizon 20d");
+    expect(html).toContain("88 events");
+    expect(html).toContain('title="1111222233334444"');
+    expect(html).toContain("11112222");
+  });
+
+  it("keeps derived values when the summary is absent", () => {
+    const html = renderToStaticMarkup(<ResultsBoard results={results} />);
+    expect(html).not.toContain("Backend-computed KPIs");
+    expect(html).toContain("2 completed");
+  });
+});
+
+describe("RunBudgetMeter", () => {
+  it("renders estimated vs budget with one decimal and the tone label", () => {
+    const html = renderToStaticMarkup(
+      <RunBudgetMeter
+        estimate={{
+          status: "ready",
+          estimatedBytes: 4 * 1024 * 1024,
+          budgetBytes: 16 * 1024 * 1024,
+        }}
+      />,
+    );
+    expect(html).toContain("4.0 MB / 16.0 MB");
+    expect(html).toContain("25% of the 16 MiB");
+    expect(html).toContain('role="meter"');
+  });
+
+  it("flags over-budget estimates and degrades failures non-blockingly", () => {
+    const over = renderToStaticMarkup(
+      <RunBudgetMeter
+        estimate={{
+          status: "ready",
+          estimatedBytes: 17 * 1024 * 1024,
+          budgetBytes: 16 * 1024 * 1024,
+        }}
+      />,
+    );
+    expect(over).toContain("over budget");
+    expect(over).toContain("At or over the 16 MiB budget");
+
+    const unavailable = renderToStaticMarkup(
+      <RunBudgetMeter estimate={{ status: "unavailable" }} />,
+    );
+    expect(unavailable).toContain("estimate unavailable");
   });
 });

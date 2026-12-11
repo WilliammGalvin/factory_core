@@ -15,6 +15,7 @@ import {
   setPlaybackPlaying,
   setPlaybackSpeed,
   SimulationState,
+  type RunSummaryPayload,
   type SimulationBlock,
   type SimulationModel,
   type SimulationPlaybackState,
@@ -31,6 +32,8 @@ export interface UseRunFlowOptions {
   runEndpoint: string;
   verifyEndpoint: string;
   apiHint?: string;
+  /** Reactive model identity; drives the debounced output-size estimate. */
+  model: SimulationModel;
   modelRef: { current: SimulationModel };
   settings: EditorSettings;
   scheduleErrorFor: (model: SimulationModel) => string | null;
@@ -41,9 +44,18 @@ export interface UseRunFlowOptions {
   setSaveMessage: Dispatch<SetStateAction<string>>;
 }
 
-/** One verification error after normalizing today's strings and U9's objects. */
+export type RunDiagnosticSeverity = "error" | "warning" | "info";
+
+/**
+ * One verification error after normalizing today's strings and U9's
+ * structured objects `{severity,path,message,blockId?}` (mirrors the
+ * held `simdomain.Diagnostic` at commit 8833339). Legacy string entries
+ * carry only `message`, so rendering must tolerate missing metadata.
+ */
 export interface RunDiagnostic {
   message: string;
+  severity?: RunDiagnosticSeverity;
+  path?: string;
   blockId?: string;
 }
 
@@ -102,6 +114,14 @@ export function normalizeRunDiagnostics(value: unknown): RunDiagnostic[] {
     if (isRecord(entry) && typeof entry.message === "string" && entry.message.trim() !== "") {
       diagnostics.push({
         message: entry.message,
+        ...(entry.severity === "error" ||
+        entry.severity === "warning" ||
+        entry.severity === "info"
+          ? { severity: entry.severity }
+          : {}),
+        ...(typeof entry.path === "string" && entry.path !== ""
+          ? { path: entry.path }
+          : {}),
         ...(typeof entry.blockId === "string" && entry.blockId !== ""
           ? { blockId: entry.blockId }
           : {}),
@@ -225,6 +245,169 @@ async function readJsonBody(response: Response): Promise<unknown> {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Derive the sibling estimate endpoint from the configured run endpoint.
+ * Absolute (`http://host/api/v1/runs`) and relative (`/api/v1/runs`)
+ * endpoints both work by string surgery, so the default relative editor
+ * endpoint keeps functioning without a URL base. Query/hash suffixes are
+ * dropped and the sibling `/estimate` path is appended.
+ */
+export function getEstimateUrl(runEndpoint: string): string | undefined {
+  const trimmed = runEndpoint.trim();
+  if (trimmed === "") {
+    return undefined;
+  }
+  const [path] = trimmed.split(/[?#]/, 1);
+  const base = path.endsWith("/") ? path.slice(0, -1) : path;
+  if (base === "") {
+    return undefined;
+  }
+  return `${base}/estimate`;
+}
+
+export type RunEstimateState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "ready"; estimatedBytes: number; budgetBytes: number }
+  | { status: "unavailable" };
+
+export interface RunEstimateController {
+  /** Debounced request for model/schedule edits. */
+  schedule(request: SimulationRunRequest): void;
+  /** Immediate request, used before starting a run. */
+  refresh(request: SimulationRunRequest): void;
+  /** Cancel the pending debounce and any in-flight request. */
+  cancel(): void;
+  /** Permanent cleanup for unmount. */
+  dispose(): void;
+  getState(): RunEstimateState;
+}
+
+/**
+ * Transport-free estimate client for the budget meter (U9). The Go
+ * `/api/v1/runs/estimate` endpoint is purely additive: failures (old
+ * backend without the route, network errors) degrade to `unavailable`
+ * and never block a run. Newer calls and unmount abort the previous
+ * request via AbortController.
+ */
+export function createRunEstimateController(options: {
+  fetchFn: typeof fetch;
+  runEndpoint: string;
+  debounceMs?: number;
+  onState?: (state: RunEstimateState) => void;
+}): RunEstimateController {
+  const { fetchFn, runEndpoint, debounceMs = 400, onState } = options;
+  const estimateUrl = getEstimateUrl(runEndpoint);
+  let state: RunEstimateState = { status: "idle" };
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let controller: AbortController | null = null;
+  let disposed = false;
+
+  function emit(next: RunEstimateState) {
+    state = next;
+    onState?.(next);
+  }
+
+  function clearTimer() {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+
+  function abort() {
+    if (controller) {
+      controller.abort();
+      controller = null;
+    }
+  }
+
+  async function fetchEstimate(request: SimulationRunRequest) {
+    if (disposed) {
+      return;
+    }
+    abort();
+    if (!estimateUrl) {
+      emit({ status: "unavailable" });
+      return;
+    }
+    const active = new AbortController();
+    controller = active;
+    emit({ status: "loading" });
+    try {
+      const response = await fetchFn(estimateUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request),
+        signal: active.signal,
+      });
+      const body = await readJsonBody(response);
+      if (active.signal.aborted) {
+        return;
+      }
+      if (
+        response.ok &&
+        isRecord(body) &&
+        typeof body.estimatedBytes === "number" &&
+        Number.isSafeInteger(body.estimatedBytes) &&
+        body.estimatedBytes >= 0 &&
+        typeof body.budgetBytes === "number" &&
+        Number.isSafeInteger(body.budgetBytes) &&
+        body.budgetBytes > 0
+      ) {
+        emit({
+          status: "ready",
+          estimatedBytes: body.estimatedBytes,
+          budgetBytes: body.budgetBytes,
+        });
+      } else {
+        emit({ status: "unavailable" });
+      }
+    } catch {
+      if (!active.signal.aborted) {
+        emit({ status: "unavailable" });
+      }
+    } finally {
+      if (controller === active) {
+        controller = null;
+      }
+    }
+  }
+
+  return {
+    schedule(request) {
+      if (disposed) {
+        return;
+      }
+      clearTimer();
+      abort();
+      timer = setTimeout(() => {
+        timer = null;
+        void fetchEstimate(request);
+      }, debounceMs);
+    },
+    refresh(request) {
+      if (disposed) {
+        return;
+      }
+      clearTimer();
+      void fetchEstimate(request);
+    },
+    cancel() {
+      clearTimer();
+      abort();
+    },
+    dispose() {
+      disposed = true;
+      clearTimer();
+      abort();
+    },
+    getState() {
+      return state;
+    },
+  };
 }
 
 /**
@@ -410,6 +593,26 @@ export function matchDiagnosticBlockId(
 }
 
 /**
+ * Diagnostic click path (U9): resolve the target block (structured
+ * `blockId` first, U7 name match second) and hand it to the caller's
+ * selection handler. Returns false when no unambiguous block matches.
+ * The editor's handler selects the block and leaves the current mode
+ * unchanged, so the inspector shows it without leaving Run.
+ */
+export function activateDiagnosticBlock(
+  diagnostic: RunDiagnostic,
+  blocks: readonly SimulationBlock[],
+  onSelectBlock: (blockId: string) => void,
+): boolean {
+  const blockId = matchDiagnosticBlockId(diagnostic, blocks);
+  if (!blockId) {
+    return false;
+  }
+  onSelectBlock(blockId);
+  return true;
+}
+
+/**
  * Health check and the verify-then-run orchestration (including the
  * preflight schedule check), extracted mechanically from the editor
  * component. Owns playback, run source, and run feedback state; the
@@ -420,6 +623,7 @@ export function useRunFlow({
   runEndpoint,
   verifyEndpoint,
   apiHint,
+  model,
   modelRef,
   settings,
   scheduleErrorFor,
@@ -433,8 +637,12 @@ export function useRunFlow({
     null,
   );
   const [runSource, setRunSource] = useState<SimulationRunSource | null>(null);
+  const [runSummary, setRunSummary] = useState<RunSummaryPayload | null>(null);
   const [runFeedback, setRunFeedback] = useState<RunFeedback | null>(null);
   const [runPending, setRunPending] = useState(false);
+  const [estimate, setEstimate] = useState<RunEstimateState>({
+    status: "idle",
+  });
   const runRequestInFlight = useRef(false);
   const runner = useMemo(
     () =>
@@ -452,7 +660,30 @@ export function useRunFlow({
   }
   const lifecycle = lifecycleRef.current;
 
+  const estimateController = useMemo(
+    () =>
+      createRunEstimateController({
+        fetchFn,
+        runEndpoint,
+        onState: setEstimate,
+      }),
+    [fetchFn, runEndpoint],
+  );
+
   useEffect(() => () => lifecycle.dispose(), [lifecycle]);
+  useEffect(() => () => estimateController.dispose(), [estimateController]);
+
+  // Debounced output-size estimate on model/schedule edits. Invalid
+  // schedules hide the meter (runs are blocked until they are fixed)
+  // instead of showing a stale estimate.
+  useEffect(() => {
+    if (scheduleErrorFor(model)) {
+      estimateController.cancel();
+      setEstimate({ status: "idle" });
+      return;
+    }
+    estimateController.schedule(createRunRequest(model));
+  }, [model, estimateController]);
 
   useEffect(() => {
     const healthUrl = getHealthUrl(runEndpoint) ?? getHealthUrl(verifyEndpoint);
@@ -514,6 +745,10 @@ export function useRunFlow({
     setRunPending(true);
     setPlayback(null);
     setRunSource(null);
+    setRunSummary(null);
+    // Refresh the estimate immediately before running; a failure is
+    // non-blocking (the run itself is judged by the real pre-flight).
+    estimateController.refresh(request);
     setLoadingMessage("Running simulation…");
     setRunFeedback({ status: "submitting", message: "Submitting schematic…" });
     const signal = lifecycle.begin();
@@ -522,6 +757,7 @@ export function useRunFlow({
       const outcome = await runner.run(request, { signal, bypassCache });
       if (outcome.status === "success") {
         setRunSource(outcome.result.source);
+        setRunSummary(outcome.result.summary ?? null);
         setRunFeedback({
           status: "completed",
           message:
@@ -575,9 +811,12 @@ export function useRunFlow({
     setPlayback,
     runSource,
     setRunSource,
+    runSummary,
+    setRunSummary,
     runFeedback,
     setRunFeedback,
     runPending,
+    estimate,
     cancelRun,
     handleRerun: () => startRun({ bypassCache: true }),
     handleModeChange,

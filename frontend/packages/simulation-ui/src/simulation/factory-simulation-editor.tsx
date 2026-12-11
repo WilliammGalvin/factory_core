@@ -70,9 +70,12 @@ import {
 } from "./hooks/use-editor-storage";
 import { usePlaybackTimer } from "./hooks/use-playback-timer";
 import {
+  activateDiagnosticBlock,
   matchDiagnosticBlockId,
   restartPlayback,
   useRunFlow,
+  type RunDiagnostic,
+  type RunEstimateState,
 } from "./hooks/use-run-flow";
 import { useUndo } from "./hooks/use-undo";
 import {
@@ -81,7 +84,7 @@ import {
 } from "./block-inspector";
 import { ConnectionInspector } from "./connection-inspector";
 import { SimulationFrame } from "./simulation-frame";
-import { SimulationRunBar } from "./simulation-run-bar";
+import { RunBudgetMeter, SimulationRunBar } from "./simulation-run-bar";
 import { SimulationGrid } from "./simulation-grid";
 import { SimulationModeControl } from "./simulation-mode-control";
 import { NewPartDialog, PartEditor } from "./part-editor";
@@ -151,6 +154,8 @@ interface SchedulePanelProps {
   onChange(schedule: SimulationSchedule): void;
   onDraftErrorsChange(errors: ScheduleFieldError[]): void;
   onSelectBlock(blockId: string): void;
+  /** Debounced output-size estimate shown as a budget meter. */
+  estimate?: RunEstimateState | null;
 }
 
 interface OrderIdInputProps {
@@ -212,6 +217,7 @@ function SchedulePanel({
   onChange,
   onDraftErrorsChange,
   onSelectBlock,
+  estimate,
 }: SchedulePanelProps) {
   const schedule = model.schedule;
   const items = collectPartItems(model.blocks);
@@ -367,6 +373,8 @@ function SchedulePanel({
           Add order
         </button>
       </div>
+
+      <RunBudgetMeter estimate={estimate} />
 
       <div className="grid gap-3 sm:grid-cols-3">
         {(
@@ -666,6 +674,78 @@ function SchedulePanel({
   );
 }
 
+const DIAGNOSTIC_SEVERITY_CLASSES: Record<
+  NonNullable<RunDiagnostic["severity"]>,
+  string
+> = {
+  error:
+    "bg-[var(--sim-status-error-bg)] text-[var(--sim-status-error-text)]",
+  warning:
+    "bg-[var(--sim-status-warning-bg)] text-[var(--sim-status-warning-text)]",
+  info: "bg-[var(--sim-surface-hover)] text-[var(--sim-text-muted)]",
+};
+
+export interface RunDiagnosticsListProps {
+  diagnostics: readonly RunDiagnostic[];
+  blocks: readonly SimulationBlock[];
+  onSelectBlock(blockId: string): void;
+}
+
+/**
+ * Structured 422 diagnostics (U8 shape) with the U7 fallback: legacy
+ * plain-string entries carry only a message and render as plain list
+ * items. Object entries show severity styling, the muted schema path,
+ * and the message; an entry resolvable to a block becomes a button that
+ * selects that block. Selection leaves the current mode unchanged, so
+ * the inspector shows the offending block without leaving Run.
+ */
+export function RunDiagnosticsList({
+  diagnostics,
+  blocks,
+  onSelectBlock,
+}: RunDiagnosticsListProps) {
+  return (
+    <ul className="space-y-1.5">
+      {diagnostics.map((entry, index) => {
+        const blockId = matchDiagnosticBlockId(entry, blocks);
+        return (
+          <li
+            key={`${index}-${entry.path ?? ""}-${entry.message}`}
+            className="flex flex-wrap items-baseline gap-x-2 gap-y-1 break-words"
+          >
+            {entry.severity && (
+              <span
+                className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${DIAGNOSTIC_SEVERITY_CLASSES[entry.severity]}`}
+              >
+                {entry.severity}
+              </span>
+            )}
+            {entry.path && (
+              <span className="shrink-0 font-mono text-[10px] text-[var(--sim-text-muted)]">
+                {entry.path}
+              </span>
+            )}
+            {blockId ? (
+              <button
+                type="button"
+                onClick={() =>
+                  activateDiagnosticBlock(entry, blocks, onSelectBlock)
+                }
+                title={`Select block ${blockId}`}
+                className="text-left underline decoration-dotted underline-offset-2 hover:no-underline"
+              >
+                {entry.message}
+              </button>
+            ) : (
+              <span>{entry.message}</span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 export interface FactorySimulationEditorProps {
   runEndpoint?: string;
   verifyEndpoint?: string;
@@ -735,9 +815,11 @@ export function FactorySimulationEditor({
     setPlayback,
     runSource,
     setRunSource,
+    runSummary,
     runFeedback,
     setRunFeedback,
     runPending,
+    estimate,
     cancelRun,
     handleRerun,
     handleModeChange,
@@ -746,6 +828,7 @@ export function FactorySimulationEditor({
     runEndpoint,
     verifyEndpoint,
     apiHint,
+    model,
     modelRef,
     settings,
     scheduleErrorFor,
@@ -1738,7 +1821,11 @@ export function FactorySimulationEditor({
       darkMode={settings.darkMode}
     >
       {playbackVisible && results && playback && (
-        <ResultsStrip results={results} currentTime={playback.currentTime} />
+        <ResultsStrip
+          results={results}
+          currentTime={playback.currentTime}
+          summary={runSummary}
+        />
       )}
       <div
         onMouseLeave={clearInspectorHover}
@@ -1890,6 +1977,8 @@ export function FactorySimulationEditor({
             source={runSource}
             capacities={bufferCapacities}
             results={results}
+            summary={runSummary}
+            estimate={estimate}
             onPlaybackToggle={() =>
               setPlayback((current) =>
                 current
@@ -1953,30 +2042,11 @@ export function FactorySimulationEditor({
               </p>
             )}
             {runFeedback.errors && runFeedback.errors.length > 0 && (
-              <ul className="list-disc space-y-1 pl-5">
-                {runFeedback.errors.map((entry, index) => {
-                  const blockId = matchDiagnosticBlockId(
-                    entry,
-                    model.blocks,
-                  );
-                  return (
-                    <li key={`${index}-${entry.message}`} className="break-words">
-                      {blockId ? (
-                        <button
-                          type="button"
-                          onClick={() => handleSelectBlock(blockId)}
-                          title="Select this block"
-                          className="text-left underline decoration-dotted underline-offset-2 hover:no-underline"
-                        >
-                          {entry.message}
-                        </button>
-                      ) : (
-                        entry.message
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
+              <RunDiagnosticsList
+                diagnostics={runFeedback.errors}
+                blocks={model.blocks}
+                onSelectBlock={handleSelectBlock}
+              />
             )}
             {runFeedback.details && (
               <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md border border-current/20 bg-white/70 p-2 font-mono text-[11px]">
@@ -2082,6 +2152,7 @@ export function FactorySimulationEditor({
               onChange={commitSchedule}
               onDraftErrorsChange={handleScheduleDraftErrors}
               onSelectBlock={handleSelectBlock}
+              estimate={estimate}
             />
           )}
           {paletteTab === "blocks" &&

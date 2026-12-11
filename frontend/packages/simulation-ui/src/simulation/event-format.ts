@@ -122,6 +122,14 @@ export function formatEvent(event: SimulationEvent): FormattedEvent {
         tone: "neutral",
       };
     }
+    case "run_summary": {
+      const { kpis, meta } = event.payload;
+      return {
+        title: "Run summary",
+        summary: `${plural(kpis.ordersCompleted, "order")} completed, ${plural(kpis.ordersLate, "late order")} · ${plural(meta.eventsProcessed, "event")} processed (days ${kpis.windowStart}–${kpis.windowEnd})`,
+        tone: "good",
+      };
+    }
   }
 }
 

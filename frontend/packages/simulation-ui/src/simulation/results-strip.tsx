@@ -1,11 +1,18 @@
 "use client";
 
-import { getWipAtDay, type FactoryResults } from "@orbit/sim-view";
+import {
+  getWipAtDay,
+  preferRunKpis,
+  type FactoryResults,
+  type RunSummaryPayload,
+} from "@orbit/sim-view";
 
 export interface ResultsStripProps {
   results: FactoryResults;
   /** Playback time in days; WIP is looked up at the current day-end snapshot. */
   currentTime: number;
+  /** Trailing backend KPI summary (U8); absent for demo and pre-U8 streams. */
+  summary?: RunSummaryPayload | null;
 }
 
 function formatPercent(value: number): string {
@@ -52,13 +59,22 @@ function StripTile({ label, value, scope, title }: StripTileProps) {
  * backend `run_summary` KPIs can replace tiles one by one without changing
  * this component's contract.
  */
-export function ResultsStrip({ results, currentTime }: ResultsStripProps) {
+export function ResultsStrip({
+  results,
+  currentTime,
+  summary,
+}: ResultsStripProps) {
   const wip = getWipAtDay(results.wipSeries, currentTime);
   const { orderTotals, scrap, stockOuts } = results;
+  const kpis = preferRunKpis(results, summary);
+  const backend = kpis.source === "backend";
   const warmupNote =
     results.warmupDays > 0
       ? `Run totals exclude ${results.warmupDays} warmup day${results.warmupDays === 1 ? "" : "s"}.`
       : "Run totals cover the whole run.";
+  const provenanceNote = backend
+    ? `Headline KPIs are backend-computed (post-warmup). ${warmupNote}`
+    : warmupNote;
 
   return (
     <section
@@ -68,8 +84,8 @@ export function ResultsStrip({ results, currentTime }: ResultsStripProps) {
       <div className="flex items-stretch gap-2 rounded-xl border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)]/95 px-3 py-2 text-[var(--sim-text-primary)] shadow-sm backdrop-blur-[1px]">
         <StripTile
           label="Orders"
-          value={`${formatCount(orderTotals.completed)} done · ${formatCount(orderTotals.late)} late`}
-          scope="run total"
+          value={`${formatCount(kpis.ordersCompleted)} done · ${formatCount(kpis.ordersLate)} late`}
+          scope={backend ? "backend-computed · run total" : "run total"}
           title={`${orderTotals.open} open, ${orderTotals.pending} pending, ${orderTotals.cancelled} cancelled`}
         />
         <StripTile
@@ -85,11 +101,13 @@ export function ResultsStrip({ results, currentTime }: ResultsStripProps) {
         />
         <StripTile
           label="Stock-outs"
-          value={formatCount(stockOuts.count)}
+          value={formatCount(kpis.stockoutEvents)}
           scope={
-            stockOuts.shortfall > 0
-              ? `run total · ${formatCount(stockOuts.shortfall)} short`
-              : "run total"
+            backend
+              ? `backend-computed · run total${stockOuts.shortfall > 0 ? ` · ${formatCount(stockOuts.shortfall)} short` : ""}`
+              : stockOuts.shortfall > 0
+                ? `run total · ${formatCount(stockOuts.shortfall)} short`
+                : "run total"
           }
         />
         <StripTile
@@ -102,8 +120,16 @@ export function ResultsStrip({ results, currentTime }: ResultsStripProps) {
               : undefined
           }
         />
+        {backend && kpis.meanWip !== undefined && (
+          <StripTile
+            label="Mean WIP"
+            value={kpis.meanWip.toFixed(1)}
+            scope="backend-computed · run total"
+            title="Mean jobs present across the backend KPI window."
+          />
+        )}
         <p className="hidden shrink-0 self-center text-[10px] text-[var(--sim-text-muted)] xl:block">
-          {warmupNote}
+          {provenanceNote}
         </p>
       </div>
     </section>
