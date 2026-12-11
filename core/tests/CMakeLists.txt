@@ -2,6 +2,10 @@ add_executable(factory_engine_test engine_test.cpp)
 target_link_libraries(factory_engine_test PRIVATE factory_engine)
 add_test(NAME factory_engine_test COMMAND factory_engine_test)
 
+add_executable(factory_blocks_test blocks_test.cpp)
+target_link_libraries(factory_blocks_test PRIVATE factory_engine)
+add_test(NAME factory_blocks_test COMMAND factory_blocks_test)
+
 add_executable(factory_compile_test compile_test.cpp)
 target_link_libraries(factory_compile_test PRIVATE factory_engine factory::core)
 add_test(NAME factory_compile_test COMMAND factory_compile_test)
