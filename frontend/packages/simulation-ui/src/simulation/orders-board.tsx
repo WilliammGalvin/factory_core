@@ -294,7 +294,7 @@ export function ResultsBoard({ results, summary }: ResultsBoardProps) {
         <section aria-labelledby="results-backend-kpis-title">
           <SectionHeading
             id="results-backend-kpis-title"
-            detail={`Window days ${kpis.meta?.warmupDays ?? 0}–${kpis.meta?.horizonDays ?? 0} · mean WIP ${kpis.meanWip?.toFixed(1) ?? "—"} · ${kpis.stockoutEvents} stock-out event${kpis.stockoutEvents === 1 ? "" : "s"}`}
+            detail={`Window days ${kpis.windowStart ?? 0}–${kpis.windowEnd ?? 0} · mean WIP ${kpis.meanWip?.toFixed(1) ?? "—"} · ${kpis.stockoutEvents} stock-out event${kpis.stockoutEvents === 1 ? "" : "s"}`}
           >
             Backend-computed KPIs
           </SectionHeading>

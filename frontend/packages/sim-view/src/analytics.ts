@@ -178,6 +178,9 @@ export type ResultsKpiSource = "backend" | "derived";
 
 export interface PreferredResultsKpis {
   source: ResultsKpiSource;
+  /** Backend KPI window (post-warmup); undefined for derived results. */
+  windowStart?: number;
+  windowEnd?: number;
   ordersCompleted: number;
   ordersLate: number;
   stockoutEvents: number;
@@ -207,6 +210,8 @@ export function preferRunKpis(
     const { kpis, meta } = summary;
     return {
       source: "backend",
+      windowStart: kpis.windowStart,
+      windowEnd: kpis.windowEnd,
       ordersCompleted: kpis.ordersCompleted,
       ordersLate: kpis.ordersLate,
       stockoutEvents: kpis.stockoutEvents,
