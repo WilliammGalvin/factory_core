@@ -5,10 +5,12 @@
 #include <arguments.hpp>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -169,6 +171,76 @@ cli_run_result run_factory_cli(const std::filesystem::path &cli,
   result.stderr_text = read_file_text(stderr_path);
   std::filesystem::remove_all(workdir, ignored);
   return result;
+}
+
+std::vector<std::string> split_lines(const std::string &text) {
+  std::vector<std::string> lines;
+  std::size_t start = 0;
+  while (start < text.size()) {
+    const std::size_t newline = text.find('\n', start);
+    if (newline == std::string::npos) {
+      lines.push_back(text.substr(start));
+      break;
+    }
+    lines.push_back(text.substr(start, newline - start));
+    start = newline + 1;
+  }
+  return lines;
+}
+
+std::size_t count_occurrences(const std::string &text,
+                              std::string_view needle) {
+  std::size_t count = 0;
+  std::size_t pos = 0;
+  while ((pos = text.find(needle, pos)) != std::string::npos) {
+    ++count;
+    pos += needle.size();
+  }
+  return count;
+}
+
+bool parse_envelope_numbers(const std::string &line, std::uint64_t &seq,
+                            std::int64_t &time) {
+  const auto read_field = [&](std::string_view key, std::int64_t &value) {
+    const std::string marker = "\"" + std::string(key) + "\":";
+    const std::size_t pos = line.find(marker);
+    if (pos == std::string::npos)
+      return false;
+    const std::size_t begin = pos + marker.size();
+    const std::size_t end = line.find_first_of(",}", begin);
+    if (end == std::string::npos)
+      return false;
+    try {
+      value = std::stoll(line.substr(begin, end - begin));
+    } catch (...) {
+      return false;
+    }
+    return true;
+  };
+  std::int64_t seq_value = 0;
+  return read_field("seq", seq_value) && read_field("time", time) &&
+         (seq = static_cast<std::uint64_t>(seq_value), true);
+}
+
+std::string prefix_through_snapshots(const std::string &text,
+                                     std::size_t snapshot_count) {
+  std::string prefix;
+  std::size_t seen = 0;
+  for (const std::string &line : split_lines(text)) {
+    prefix += line;
+    prefix.push_back('\n');
+    if (line.find("\"type\":\"day_snapshot\"") != std::string::npos &&
+        ++seen == snapshot_count) {
+      break;
+    }
+  }
+  return prefix;
+}
+
+std::string make_envelope(std::string_view schematic_json,
+                          std::string_view scenario_json) {
+  return "{\"schematic\":" + std::string(schematic_json) +
+         ",\"scenario\":" + std::string(scenario_json) + "}";
 }
 
 } // namespace
@@ -456,6 +528,270 @@ int main() {
       std::count(event_stream.begin(), event_stream.end(), '\n') ==
           static_cast<std::ptrdiff_t>(log.size()),
       "NDJSON serialization writes one newline-terminated event per record");
+
+  // ---- U7: day_snapshot rendering + to_json(snapshot) --------------------
+  {
+    factory::snapshot snap;
+    snap.time = 4;
+    snap.last_seq = 9;
+    snap.buffers.push_back(factory::buffer_state{
+        factory::buffer_id{"b1"}, factory::item_id{"i1"}, 3});
+    snap.resources.push_back(factory::resource_state{
+        factory::resource_id{"r0"}, factory::resource_status::idle,
+        std::nullopt});
+    snap.resources.push_back(factory::resource_state{
+        factory::resource_id{"r1"}, factory::resource_status::busy,
+        factory::job_id{"job-1"}});
+    snap.resources.push_back(factory::resource_state{
+        factory::resource_id{"r2"}, factory::resource_status::down,
+        std::nullopt});
+    snap.resources.push_back(factory::resource_state{
+        factory::resource_id{"r3"}, factory::resource_status::off_shift,
+        std::nullopt});
+    snap.jobs.push_back(factory::job_state{factory::job_id{"job-1"},
+                                           factory::order_id{"o1"},
+                                           factory::step_id{"s1"},
+                                           factory::buffer_id{"b1"}, 1});
+    const std::string payload = factory::to_json(snap);
+    require(payload ==
+                R"json({"buffers":[{"buffer":"b1","item":"i1","quantity":3}],"resources":[{"resource":"r0","status":"idle","current_job":null},{"resource":"r1","status":"busy","current_job":"job-1"},{"resource":"r2","status":"down","current_job":null},{"resource":"r3","status":"off_shift","current_job":null}],"jobs":[{"job":"job-1","order":"o1","next_step":"s1","location":"b1","quantity":1}]})json",
+            "to_json(snapshot) renders the day_snapshot payload object "
+            "(current_job always present, null when idle)");
+    const std::vector<factory::log_record> snapshot_log{
+        {42, 4, factory::day_snapshot{snap.buffers, snap.resources,
+                                      snap.jobs}}};
+    require(factory::to_ndjson(snapshot_log) ==
+                "{\"seq\":42,\"time\":4,\"type\":\"day_snapshot\","
+                "\"payload\":" +
+                    payload + "}\n",
+            "day_snapshot NDJSON carries the same payload object");
+  }
+
+  // ---- U7: hash_of ---------------------------------------------------------
+  {
+    factory::factory_def def;
+    def.schema_version = "1.0";
+    def.items.push_back(factory::item_def{
+        .id = factory::item_id{"widget"}, .name = "widget"});
+    def.buffers.push_back(factory::buffer_def{
+        .id = factory::buffer_id{"b1"},
+        .name = "b1",
+        .restricted_to = factory::item_id{"widget"},
+        .capacity = 10});
+    def.buffers.push_back(factory::buffer_def{
+        .id = factory::buffer_id{"b2"}, .name = "b2", .capacity = 5});
+    def.resources.push_back(factory::resource_def{
+        .id = factory::resource_id{"r1"}, .name = "r1"});
+
+    const std::string model_hash = factory::hash_of(def);
+    require(!model_hash.empty() &&
+                model_hash == factory::hash_of(def),
+            "hash_of(factory_def) is non-empty and stable");
+    factory::factory_def changed = def;
+    changed.buffers[0].capacity = 11;
+    require(factory::hash_of(changed) != model_hash,
+            "hash_of(factory_def) changes when a capacity changes");
+    factory::factory_def reordered = def;
+    std::swap(reordered.buffers[0], reordered.buffers[1]);
+    require(factory::hash_of(reordered) == model_hash,
+            "hash_of(factory_def) is canonical (sorted ids)");
+
+    factory::scenario scen;
+    scen.seed = 7;
+    scen.horizon = 30;
+    scen.warmup = 2;
+    scen.orders.push_back(factory::order_release{
+        .id = factory::order_id{"o2"},
+        .product = factory::item_id{"widget"},
+        .quantity = 1,
+        .release_at = 1});
+    scen.orders.push_back(factory::order_release{
+        .id = factory::order_id{"o1"},
+        .product = factory::item_id{"widget"},
+        .quantity = 2,
+        .release_at = 0,
+        .due = 50,
+        .priority = 1});
+    const std::string scenario_hash = factory::hash_of(scen);
+    require(!scenario_hash.empty() &&
+                scenario_hash == factory::hash_of(scen),
+            "hash_of(scenario) is non-empty and stable");
+    factory::scenario changed_scenario = scen;
+    changed_scenario.seed = 8;
+    require(factory::hash_of(changed_scenario) != scenario_hash,
+            "hash_of(scenario) changes with the seed");
+    factory::scenario reordered_scenario = scen;
+    std::swap(reordered_scenario.orders[0], reordered_scenario.orders[1]);
+    require(factory::hash_of(reordered_scenario) == scenario_hash,
+            "hash_of(scenario) is canonical (sorted ids)");
+
+    // run() reports carry both hashes on the valid and invalid paths.
+    const factory::run_report ok_report =
+        factory::run(def, scen,
+                     factory::run_options{.snapshot_interval = 1,
+                                          .keep_log = false,
+                                          .compute_kpis = false});
+    require(ok_report.meta.model_hash == model_hash &&
+                ok_report.meta.scenario_hash == scenario_hash,
+            "run() populates model_hash/scenario_hash");
+    factory::factory_def invalid_def = def;
+    invalid_def.buffers[0].capacity = -1;
+    const factory::run_report invalid_report =
+        factory::run(invalid_def, scen);
+    require(invalid_report.meta.status ==
+                    factory::run_status::invalid_input &&
+                invalid_report.meta.model_hash ==
+                    factory::hash_of(invalid_def) &&
+                invalid_report.meta.scenario_hash == scenario_hash,
+            "run() invalid reports also carry meta hashes");
+  }
+
+  // ---- U7: CLI envelope streaming ------------------------------------------
+  {
+    const std::string envelope5 = make_envelope(
+        valid_flow_schematic,
+        R"json({"horizonDays":5,"warmupDays":0,"seed":1,"orders":[{"id":"o1","item":"plate","quantity":2,"releaseDay":0,"dueDay":4,"priority":3}],"calendars":[]})json");
+    const cli_run_result env_run =
+        run_factory_cli(cli_path, "--layout-stdin", &envelope5);
+    const cli_run_result env_run_again =
+        run_factory_cli(cli_path, "--layout-stdin", &envelope5);
+    require(env_run.exit_code == 0 && env_run_again.exit_code == 0,
+            "envelope horizon-5 run exits 0");
+    require(env_run.stdout_text == env_run_again.stdout_text,
+            "envelope run is byte-identical across invocations");
+    require(env_run.stderr_text.find("not implemented") ==
+                std::string::npos,
+            "run mode no longer warns that simulation is unimplemented");
+    require(env_run.stderr_text.find("Schematic parsed:") !=
+                std::string::npos,
+            "run mode keeps the parsed summary on stderr");
+    require(count_occurrences(env_run.stdout_text,
+                              "\"type\":\"day_snapshot\"") == 5,
+            "horizon-5 run emits exactly 5 day_snapshot lines");
+
+    const std::vector<std::string> lines = split_lines(env_run.stdout_text);
+    require(!lines.empty(), "envelope run emits events");
+    std::uint64_t previous_seq = 0;
+    std::int64_t previous_time = 0;
+    std::vector<std::int64_t> snapshot_times;
+    bool saw_status = false;
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+      std::uint64_t seq = 0;
+      std::int64_t time = 0;
+      require(parse_envelope_numbers(lines[i], seq, time),
+              "every NDJSON line carries seq/time");
+      require(i == 0 || seq > previous_seq,
+              "seq strictly increases across the mixed stream");
+      require(i == 0 || time >= previous_time,
+              "time is non-decreasing across the mixed stream");
+      previous_seq = seq;
+      previous_time = time;
+      if (lines[i].find("\"type\":\"day_snapshot\"") !=
+          std::string::npos) {
+        snapshot_times.push_back(time);
+        require(lines[i].find("\"payload\":{\"buffers\":[") !=
+                    std::string::npos &&
+                    lines[i].find(",\"resources\":[") !=
+                        std::string::npos &&
+                    lines[i].find(",\"jobs\":[") != std::string::npos,
+                "day_snapshot payload has exactly buffers/resources/jobs");
+        std::size_t status_pos = 0;
+        while ((status_pos =
+                    lines[i].find("\"status\":\"", status_pos)) !=
+               std::string::npos) {
+          const std::size_t value_begin = status_pos + 10;
+          const std::size_t value_end =
+              lines[i].find('"', value_begin);
+          require(value_end != std::string::npos,
+                  "status value is terminated");
+          const std::string status =
+              lines[i].substr(value_begin, value_end - value_begin);
+          require(status == "idle" || status == "busy" ||
+                      status == "down" || status == "off_shift",
+                  "day_snapshot status strings are valid");
+          saw_status = true;
+          status_pos = value_end;
+        }
+      }
+    }
+    require(saw_status, "day_snapshot lines carry resource statuses");
+    require(snapshot_times ==
+                std::vector<std::int64_t>{1, 2, 3, 4, 5},
+            "day_snapshot lines land at day boundaries 1..5");
+
+    // Bare schematic (defaults: horizon 365) shares the first five days
+    // with the explicit horizon-5 envelope carrying the same defaults.
+    const std::string envelope5_defaults =
+        make_envelope(valid_flow_schematic, R"json({"horizonDays":5})json");
+    const cli_run_result env_defaults_run =
+        run_factory_cli(cli_path, "--layout-stdin", &envelope5_defaults);
+    require(env_defaults_run.exit_code == 0,
+            "horizon-5 defaults envelope exits 0");
+    require(prefix_through_snapshots(valid_run_cli.stdout_text, 5) ==
+                env_defaults_run.stdout_text,
+            "bare run prefix equals explicit horizon-5 defaults run");
+
+    // --layout-json accepts the same envelope.
+    const std::string layout_args = "--layout-json '" + envelope5 + "'";
+    const cli_run_result layout_run =
+        run_factory_cli(cli_path, layout_args, nullptr);
+    require(layout_run.exit_code == 0 &&
+                layout_run.stdout_text == env_run.stdout_text,
+            "--layout-json accepts the envelope identically");
+
+    // Invalid scenarios: exit 2 with empty stdout.
+    const std::vector<std::string> invalid_scenarios{
+        R"json({"horizonDays":0})json",
+        R"json({"horizonDays":5,"warmupDays":5})json",
+        R"json({"horizonDays":5,"orders":[{"id":"o1","item":"plate","quantity":1,"releaseDay":5}]})json",
+        R"json({"horizonDays":5,"bogus":1})json",
+        R"json({"horizonDays":5,"orders":[{"id":"o1","item":"plate","quantity":0,"releaseDay":0}]})json",
+        R"json({"horizonDays":5,"calendars":[{"blockId":"assembler","periodDays":2,"windows":[{"startDay":1,"endDay":1}]}]})json"};
+    for (const std::string &scenario_json : invalid_scenarios) {
+      const std::string invalid_input =
+          make_envelope(valid_flow_schematic, scenario_json);
+      const cli_run_result invalid_run =
+          run_factory_cli(cli_path, "--layout-stdin", &invalid_input);
+      require(invalid_run.exit_code == 2 &&
+                  invalid_run.stdout_text.empty() &&
+                  invalid_run.stderr_text.find("error:") !=
+                      std::string::npos,
+              "invalid scenario exits 2 with empty stdout: " +
+                  scenario_json);
+    }
+    const std::string unknown_envelope =
+        "{\"schematic\":" + std::string(valid_flow_schematic) +
+        ",\"bogus\":1}";
+    const cli_run_result unknown_envelope_run =
+        run_factory_cli(cli_path, "--layout-stdin", &unknown_envelope);
+    require(unknown_envelope_run.exit_code == 2 &&
+                unknown_envelope_run.stdout_text.empty(),
+            "unknown envelope key exits 2 with empty stdout");
+
+    // --verify is schematic-only: an envelope verifies its schematic and
+    // ignores even an invalid scenario section.
+    const cli_run_result verify_env_run =
+        run_factory_cli(cli_path, "--verify --layout-stdin", &envelope5);
+    require(verify_env_run.exit_code == 0 &&
+                verify_env_run.stdout_text.find("Schematic verified:") !=
+                    std::string::npos,
+            "--verify accepts an envelope and verifies the schematic");
+    const std::string verify_bad_scenario = make_envelope(
+        valid_flow_schematic, R"json({"horizonDays":0})json");
+    const cli_run_result verify_bad_run = run_factory_cli(
+        cli_path, "--verify --layout-stdin", &verify_bad_scenario);
+    require(verify_bad_run.exit_code == 0,
+            "--verify ignores the scenario section by contract");
+
+    // Blocked-flow regression through the envelope path.
+    const std::string blocked_envelope = make_envelope(
+        blocked_flow_schematic, R"json({"horizonDays":5})json");
+    const cli_run_result blocked_env_run =
+        run_factory_cli(cli_path, "--layout-stdin", &blocked_envelope);
+    require(blocked_env_run.exit_code == 1 &&
+                blocked_env_run.stdout_text.empty(),
+            "blocked-flow envelope run still exits 1 with empty stdout");
+  }
 
   const char *testdata = std::getenv("FACTORY_TESTDATA_DIR");
   const std::filesystem::path fixture_dir =

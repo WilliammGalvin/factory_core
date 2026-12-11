@@ -2,8 +2,10 @@
 
 #include <cstdint>
 #include <model/ids.hpp>
+#include <model/snapshot.hpp>
 #include <model/time.hpp>
 #include <variant>
+#include <vector>
 
 namespace factory {
 
@@ -81,11 +83,27 @@ struct stock_out {
   std::int64_t shortfall{0};
 };
 
+// End-of-day state snapshot carried by the `day_snapshot` log event. The
+// payload mirrors factory::snapshot without its envelope fields (the
+// NDJSON envelope already carries seq/time): buffers, resources, and
+// jobs with ids flattened to strings on the wire. resources[].status
+// serializes as one of idle|busy|down|off_shift.
+//
+// Wire decision (U8/U9 validators depend on this): resources[].current_job
+// is ALWAYS present -- a string when the resource has a current job and
+// JSON null otherwise. It is never omitted, so every resource object has
+// exactly {resource, status, current_job} keys.
+struct day_snapshot {
+  std::vector<buffer_state> buffers;
+  std::vector<resource_state> resources;
+  std::vector<job_state> jobs;
+};
+
 using log_payload =
     std::variant<order_released, order_completed, order_cancelled, job_created,
                  job_moved, step_started, step_finished, step_interrupted,
                  resource_failed, resource_repaired, resource_shift,
-                 stock_changed, stock_out>;
+                 stock_changed, stock_out, day_snapshot>;
 
 struct log_record {
   std::uint64_t seq{0};

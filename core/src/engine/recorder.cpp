@@ -225,9 +225,12 @@ void recorder::update_accumulators(const factory::log_record &record) {
           // not a running sum of deltas.
           series_for(payload.buffer, payload.item)
               .points.push_back(stock_point{record.time, payload.level});
-        } else { // factory::stock_out
+        } else if constexpr (std::is_same_v<payload_t, factory::stock_out>) {
           ++_counts.stockout_events;
           _stockout_times.push_back(record.time);
+        } else { // factory::day_snapshot: no accumulator to update
+          // Snapshot records carry no KPI-bearing transition; ignore them
+          // rather than miscounting them as stock-outs.
         }
       },
       record.paylod);

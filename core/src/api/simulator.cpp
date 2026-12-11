@@ -1,3 +1,4 @@
+#include <api/serialize.hpp>
 #include <api/simulator.hpp>
 
 #include <algorithm>
@@ -1227,6 +1228,8 @@ struct simulation::impl {
     }
     run_report report;
     report.meta.schema_version = factory_ref().schema_version;
+    report.meta.model_hash = hash_of(factory_ref());
+    report.meta.scenario_hash = hash_of(scenario_ref());
     report.meta.seed = seed_;
     report.meta.end_time = horizon_;
     report.kpis.window_start = warmup_;
@@ -1272,6 +1275,8 @@ namespace {
                                         std::vector<diagnostic> diags) {
   run_report report;
   report.meta.schema_version = model.schema_version;
+  report.meta.model_hash = hash_of(model);
+  report.meta.scenario_hash = hash_of(scen);
   report.meta.seed = scen.seed;
   report.meta.end_time = scen.horizon;
   report.meta.events_processed = 0;
