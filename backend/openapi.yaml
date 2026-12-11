@@ -6,7 +6,9 @@ info:
     Submit the current frontend grid schematic directly to the Go middleware
     API. The Next.js app is a demo client and does not proxy or execute runs.
     The Go service launches the configured simulator CLI with `--layout-stdin` and
-    sends the compact schematic JSON through stdin. On success, the CLI writes
+    sends the compact schematic JSON through stdin (wrapped in a
+    `{"schematic": ..., "scenario": ...}` envelope when the run request carries
+    a scenario). On success, the CLI writes
     one simulation event per line to stdout as NDJSON; diagnostics belong on
     stderr. If the CLI emits no events, the Go service returns a deterministic
     sample production cycle for frontend playback and marks the run with
@@ -53,6 +55,17 @@ paths:
     post:
       operationId: runSchematic
       summary: Run a schematic
+      description: |
+        Runs the schematic through the simulator CLI. When the request
+        carries a `scenario`, it is validated here (400 on any bound or
+        unknown-key violation) and forwarded to the CLI as the envelope
+        `{"schematic": ..., "scenario": ...}`; without a scenario the CLI
+        receives the bare schematic and applies its own defaults
+        (horizonDays 365, warmupDays 0, seed 1, no orders or calendars).
+        Before executing, the service estimates the run's output size
+        from the schematic and scenario (horizon times a per-day snapshot
+        plus per-day event bound); runs whose estimate exceeds the
+        16 MiB output budget are rejected with 413 without invoking the CLI.
       requestBody:
         required: true
         content:
@@ -64,6 +77,59 @@ paths:
               properties:
                 schematic:
                   $ref: "#/components/schemas/Schematic"
+                scenario:
+                  $ref: "#/components/schemas/Scenario"
+            examples:
+              withScenario:
+                summary: Run with a five-day scenario
+                value:
+                  schematic:
+                    schemaVersion: "1.0"
+                    grid: { columns: 128, rows: 128, coordinateSystem: zero-based }
+                    blocks:
+                      - id: source
+                        name: Source
+                        position: { column: 0, row: 0 }
+                        config:
+                          capacityPerMinute: 60
+                          enabled: true
+                          parts:
+                            - { type: source, item: metal-blank, quantityPerCycle: 3, intervalTicks: 1 }
+                      - id: assembler
+                        name: Assembler
+                        position: { column: 1, row: 0 }
+                        config:
+                          capacityPerMinute: 60
+                          enabled: true
+                          parts:
+                            - { type: processor, inputItem: metal-blank, outputItem: widget, processingTicks: 1, scrapPercent: 0 }
+                            - { type: buffer, item: widget, capacity: 100, initialStock: 0 }
+                            - { type: sink, item: widget, quantityPerCycle: 10 }
+                    connections:
+                      - { id: wire-1, from: source, to: assembler, delayTicks: 1 }
+                  scenario:
+                    horizonDays: 5
+                    warmupDays: 0
+                    seed: 1
+                    orders:
+                      - { id: order-1, item: widget, quantity: 10, releaseDay: 0, dueDay: 4, priority: 1 }
+                    calendars:
+                      - blockId: assembler
+                        periodDays: 7
+                        windows:
+                          - { startDay: 0, endDay: 5 }
+              withoutScenario:
+                summary: Bare schematic (CLI scenario defaults apply)
+                value:
+                  schematic:
+                    schemaVersion: "1.0"
+                    grid: { columns: 128, rows: 128, coordinateSystem: zero-based }
+                    blocks:
+                      - id: source
+                        name: Source
+                        position: { column: 0, row: 0 }
+                        config: { capacityPerMinute: 60, enabled: true, parts: [] }
+                    connections: []
       responses:
         "200":
           description: |
@@ -77,6 +143,23 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RunResult"
+              example:
+                status: completed
+                source: simulator
+                events:
+                  - seq: 0
+                    time: 0
+                    type: order_released
+                    payload: { order: order-1, product: widget, quantity: 10 }
+                  - seq: 1
+                    time: 1
+                    type: day_snapshot
+                    payload:
+                      buffers:
+                        - { buffer: assembler/buffer, item: widget, quantity: 0 }
+                      resources:
+                        - { resource: assembler/resource, status: idle, current_job: null }
+                      jobs: []
         "400":
           description: The request does not match the schematic format.
           content:
@@ -102,7 +185,11 @@ paths:
               schema:
                 type: string
         "413":
-          description: The request body exceeds the middleware size limit.
+          description: |
+            The request body exceeds the 1 MiB middleware limit, the
+            pre-flight output-size estimate for the run exceeds the
+            16 MiB output budget (checked before the CLI is invoked), or
+            the simulator's actual output exceeded 16 MiB mid-run.
           content:
             application/json:
               schema:
@@ -131,7 +218,11 @@ paths:
     post:
       operationId: verifySchematic
       summary: Verify a schematic
-      description: Runs the configured simulator CLI with --verify and returns material-flow diagnostics.
+      description: |
+        Runs the configured simulator CLI with --verify and returns material-flow diagnostics.
+        Verification is schematic-only: a `scenario` field may be present in
+        the request but is ignored — it is neither validated nor forwarded
+        to the CLI.
       requestBody:
         required: true
         content:
@@ -143,6 +234,9 @@ paths:
               properties:
                 schematic:
                   $ref: "#/components/schemas/Schematic"
+                scenario:
+                  $ref: "#/components/schemas/Scenario"
+                  description: Ignored by verify; accepted for request-shape compatibility with runs.
       responses:
         "200":
           description: The schematic passed verification.
@@ -406,6 +500,7 @@ components:
             - resource_shift
             - stock_changed
             - stock_out
+            - day_snapshot
         payload:
           description: Payload shape is specific to the associated event type.
           oneOf:
@@ -421,6 +516,7 @@ components:
             - $ref: "#/components/schemas/ResourceShiftPayload"
             - $ref: "#/components/schemas/StockChangedPayload"
             - $ref: "#/components/schemas/StockOutPayload"
+            - $ref: "#/components/schemas/DaySnapshotPayload"
     OrderReleasedPayload:
       type: object
       additionalProperties: false
@@ -515,6 +611,158 @@ components:
         buffer: { type: string, minLength: 1 }
         item: { type: string, minLength: 1 }
         shortfall: { type: integer }
+    Scenario:
+      type: object
+      additionalProperties: false
+      description: |
+        Optional run scenario. Every field is optional; omitted fields take
+        defaults (horizonDays 365, warmupDays 0, seed 1, orders [],
+        calendars []). Unknown keys are rejected (400 on runs).
+      properties:
+        horizonDays:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          default: 365
+        warmupDays:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+          default: 0
+          description: Must satisfy warmupDays < horizonDays.
+        seed:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+          default: 1
+        orders:
+          type: array
+          default: []
+          items:
+            $ref: "#/components/schemas/ScenarioOrder"
+        calendars:
+          type: array
+          default: []
+          items:
+            $ref: "#/components/schemas/ScenarioCalendar"
+    ScenarioOrder:
+      type: object
+      additionalProperties: false
+      required: [id, item, quantity, releaseDay]
+      properties:
+        id: { type: string, minLength: 1 }
+        item: { type: string, minLength: 1 }
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        releaseDay:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+          description: Must satisfy releaseDay < horizonDays.
+        dueDay:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+          description: Optional; must not be before releaseDay.
+        priority:
+          type: integer
+          minimum: -9007199254740991
+          maximum: 9007199254740991
+    ScenarioCalendar:
+      type: object
+      additionalProperties: false
+      required: [blockId, periodDays, windows]
+      properties:
+        blockId:
+          type: string
+          minLength: 1
+          description: Must reference a block id in the schematic (400 otherwise); blockIds must be unique.
+        periodDays:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        windows:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScenarioWindow"
+    ScenarioWindow:
+      type: object
+      additionalProperties: false
+      required: [startDay, endDay]
+      properties:
+        startDay:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        endDay:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+          description: Must satisfy 0 <= startDay < endDay <= periodDays.
+    DaySnapshotPayload:
+      type: object
+      additionalProperties: false
+      required: [buffers, resources, jobs]
+      description: End-of-day state snapshot emitted after each simulated day.
+      properties:
+        buffers:
+          type: array
+          items:
+            $ref: "#/components/schemas/DaySnapshotBuffer"
+        resources:
+          type: array
+          items:
+            $ref: "#/components/schemas/DaySnapshotResource"
+        jobs:
+          type: array
+          items:
+            $ref: "#/components/schemas/DaySnapshotJob"
+    DaySnapshotBuffer:
+      type: object
+      additionalProperties: false
+      required: [buffer, item, quantity]
+      properties:
+        buffer: { type: string, minLength: 1 }
+        item: { type: string, minLength: 1 }
+        quantity:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+    DaySnapshotResource:
+      type: object
+      additionalProperties: false
+      required: [resource, status, current_job]
+      properties:
+        resource: { type: string, minLength: 1 }
+        status:
+          type: string
+          enum: [idle, busy, down, off_shift]
+        current_job:
+          description: |
+            Always present: a non-empty job id string while the resource is
+            busy, JSON null otherwise. Never omitted.
+          anyOf:
+            - { type: string, minLength: 1 }
+            - { type: "null" }
+    DaySnapshotJob:
+      type: object
+      additionalProperties: false
+      required: [job, order, next_step, location, quantity]
+      properties:
+        job: { type: string, minLength: 1 }
+        order:
+          type: string
+          description: May be empty for push-source jobs.
+        next_step:
+          type: string
+          description: May be empty for push-source jobs.
+        location: { type: string, minLength: 1 }
+        quantity:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
     ApiError:
       type: object
       additionalProperties: false

@@ -580,6 +580,264 @@ func TestRunHandlerRejectsInvalidRequest(t *testing.T) {
 	}
 }
 
+// --- U8: scenario forwarding/validation, day_snapshot, size budget ---
+
+const u8CaptureCLI = `#!/bin/sh
+cat > "$U8_CAPTURE_FILE"
+printf '%s\n' '{"seq":0,"time":0,"type":"order_cancelled","payload":{"order":"o-1"}}'
+`
+
+const u8HugeSchematicJSON = `{
+  "schemaVersion": "1.0",
+  "grid": {"columns": 128, "rows": 128, "coordinateSystem": "zero-based"},
+  "blocks": [
+    {"id": "source", "name": "Source", "position": {"column": 1, "row": 2},
+     "config": {"capacityPerMinute": 60, "enabled": true, "parts": [
+       {"type": "source", "item": "plate", "quantityPerCycle": 9007199254740991, "intervalTicks": 1}]}},
+    {"id": "store", "name": "Store", "position": {"column": 2, "row": 2},
+     "config": {"capacityPerMinute": 60, "enabled": true, "parts": [
+       {"type": "buffer", "item": "plate", "capacity": 9007199254740991, "initialStock": 0},
+       {"type": "sink", "item": "plate", "quantityPerCycle": 9007199254740991}]}}
+  ],
+  "connections": [{"id": "wire-1", "from": "source", "to": "store", "delayTicks": 1}]
+}`
+
+func writeU8FakeCLI(t *testing.T, script string) string {
+	t.Helper()
+	cliPath := filepath.Join(t.TempDir(), "factory-cli")
+	if err := os.WriteFile(cliPath, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake CLI: %v", err)
+	}
+	return cliPath
+}
+
+func TestU8RunForwardsScenarioEnvelopeOnlyWhenPresent(t *testing.T) {
+	dir := t.TempDir()
+	capture := filepath.Join(dir, "stdin.json")
+	t.Setenv("U8_CAPTURE_FILE", capture)
+	api := &server{cliPath: writeU8FakeCLI(t, u8CaptureCLI), timeout: time.Second}
+
+	scenario := `{"horizonDays":5,"warmupDays":1,"seed":7,` +
+		`"orders":[{"id":"o-1","item":"plate","quantity":2,"releaseDay":0,"dueDay":4,"priority":3}],` +
+		`"calendars":[{"blockId":"source","periodDays":7,"windows":[{"startDay":0,"endDay":5}]}]}`
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/runs",
+		strings.NewReader(`{"schematic":`+validSchematicJSON+`,"scenario":`+scenario+`}`))
+	response := httptest.NewRecorder()
+	api.run(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("with scenario got status %d, want 200: %s", response.Code, response.Body.String())
+	}
+	captured, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatalf("read captured CLI stdin: %v", err)
+	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(captured, &envelope); err != nil {
+		t.Fatalf("decode captured stdin: %v (%s)", err, captured)
+	}
+	if _, ok := envelope["schematic"]; !ok {
+		t.Fatalf("captured stdin should be an envelope with schematic: %s", captured)
+	}
+	rawScenario, ok := envelope["scenario"]
+	if !ok {
+		t.Fatalf("captured stdin should contain scenario: %s", captured)
+	}
+	var decodedScenario map[string]any
+	if err := json.Unmarshal(rawScenario, &decodedScenario); err != nil {
+		t.Fatalf("decode forwarded scenario: %v", err)
+	}
+	if decodedScenario["horizonDays"] != float64(5) || decodedScenario["seed"] != float64(7) {
+		t.Fatalf("forwarded scenario mismatch: %s", rawScenario)
+	}
+
+	// Without a scenario, the CLI receives the bare schematic only.
+	request = httptest.NewRequest(http.MethodPost, "/api/v1/runs",
+		strings.NewReader(`{"schematic":`+validSchematicJSON+`}`))
+	response = httptest.NewRecorder()
+	api.run(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("without scenario got status %d, want 200: %s", response.Code, response.Body.String())
+	}
+	captured, err = os.ReadFile(capture)
+	if err != nil {
+		t.Fatalf("read captured CLI stdin: %v", err)
+	}
+	var bare map[string]json.RawMessage
+	if err := json.Unmarshal(captured, &bare); err != nil {
+		t.Fatalf("decode captured stdin: %v (%s)", err, captured)
+	}
+	if _, hasSchematic := bare["schematic"]; hasSchematic {
+		t.Fatalf("bare schematic should not be enveloped: %s", captured)
+	}
+	if _, hasScenario := bare["scenario"]; hasScenario {
+		t.Fatalf("bare schematic should not contain scenario: %s", captured)
+	}
+	if _, hasVersion := bare["schemaVersion"]; !hasVersion {
+		t.Fatalf("bare schematic should carry schemaVersion: %s", captured)
+	}
+}
+
+func TestU8VerifyIgnoresScenario(t *testing.T) {
+	dir := t.TempDir()
+	capture := filepath.Join(dir, "stdin.json")
+	t.Setenv("U8_CAPTURE_FILE", capture)
+	script := `#!/bin/sh
+if [ "$1" != "--verify" ] || [ "$2" != "--layout-stdin" ]; then
+  echo "unexpected CLI arguments" >&2
+  exit 2
+fi
+cat > "$U8_CAPTURE_FILE"
+echo "Schematic verified."
+`
+	api := &server{cliPath: writeU8FakeCLI(t, script), timeout: time.Second}
+	// Even an invalid scenario is ignored by verify (schematic-only).
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/verify",
+		strings.NewReader(`{"schematic":`+validSchematicJSON+`,"scenario":{"horizonDays":0,"bogus":1}}`))
+	response := httptest.NewRecorder()
+	api.verify(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("verify with scenario got status %d, want 200: %s", response.Code, response.Body.String())
+	}
+	captured, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatalf("read captured CLI stdin: %v", err)
+	}
+	if strings.Contains(string(captured), "scenario") || strings.Contains(string(captured), "horizonDays") {
+		t.Fatalf("verify payload must be schematic-only: %s", captured)
+	}
+	var bare map[string]json.RawMessage
+	if err := json.Unmarshal(captured, &bare); err != nil {
+		t.Fatalf("decode captured verify stdin: %v (%s)", err, captured)
+	}
+	if _, hasVersion := bare["schemaVersion"]; !hasVersion {
+		t.Fatalf("verify payload should be the bare schematic: %s", captured)
+	}
+}
+
+func TestU8ScenarioValidationRejectsInvalidScenarios(t *testing.T) {
+	api := &server{cliPath: "/not/used", timeout: time.Second}
+	cases := []struct {
+		name     string
+		scenario string
+	}{
+		{"horizonDays zero", `{"horizonDays":0}`},
+		{"warmupDays >= horizonDays", `{"horizonDays":5,"warmupDays":5}`},
+		{"negative warmupDays", `{"horizonDays":5,"warmupDays":-1}`},
+		{"releaseDay >= horizonDays", `{"horizonDays":5,"orders":[{"id":"o1","item":"plate","quantity":1,"releaseDay":5}]}`},
+		{"dueDay before releaseDay", `{"horizonDays":5,"orders":[{"id":"o1","item":"plate","quantity":1,"releaseDay":2,"dueDay":1}]}`},
+		{"unknown scenario key", `{"horizonDays":5,"bogus":1}`},
+		{"unknown calendar blockId", `{"horizonDays":5,"calendars":[{"blockId":"missing","periodDays":7,"windows":[{"startDay":0,"endDay":5}]}]}`},
+		{"duplicate order id", `{"horizonDays":5,"orders":[{"id":"o1","item":"plate","quantity":1,"releaseDay":0},{"id":"o1","item":"plate","quantity":1,"releaseDay":1}]}`},
+		{"negative order quantity", `{"horizonDays":5,"orders":[{"id":"o1","item":"plate","quantity":-1,"releaseDay":0}]}`},
+		{"zero order quantity", `{"horizonDays":5,"orders":[{"id":"o1","item":"plate","quantity":0,"releaseDay":0}]}`},
+		{"empty order id", `{"horizonDays":5,"orders":[{"id":"","item":"plate","quantity":1,"releaseDay":0}]}`},
+		{"unknown order key", `{"horizonDays":5,"orders":[{"id":"o1","item":"plate","quantity":1,"releaseDay":0,"bogus":1}]}`},
+		{"fractional horizonDays", `{"horizonDays":1.5}`},
+		{"negative seed", `{"seed":-1}`},
+		{"seed above safe integer", `{"seed":9007199254740992}`},
+		{"window end not after start", `{"horizonDays":5,"calendars":[{"blockId":"source","periodDays":7,"windows":[{"startDay":3,"endDay":3}]}]}`},
+		{"window end beyond periodDays", `{"horizonDays":5,"calendars":[{"blockId":"source","periodDays":7,"windows":[{"startDay":0,"endDay":8}]}]}`},
+		{"periodDays zero", `{"horizonDays":5,"calendars":[{"blockId":"source","periodDays":0,"windows":[]}]}`},
+		{"unknown window key", `{"horizonDays":5,"calendars":[{"blockId":"source","periodDays":7,"windows":[{"startDay":0,"endDay":5,"bogus":1}]}]}`},
+		{"null scenario", `null`},
+		{"scenario not an object", `[1,2]`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/api/v1/runs",
+				strings.NewReader(`{"schematic":`+validSchematicJSON+`,"scenario":`+tc.scenario+`}`))
+			response := httptest.NewRecorder()
+			api.run(response, request)
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("scenario %s got status %d, want 400: %s", tc.scenario, response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+func TestU8DaySnapshotPayloadValidation(t *testing.T) {
+	valid := `{"seq":0,"time":1,"type":"day_snapshot","payload":` +
+		`{"buffers":[{"buffer":"b1","item":"plate","quantity":3}],` +
+		`"resources":[{"resource":"r1","status":"busy","current_job":"job-1"},` +
+		`{"resource":"r2","status":"idle","current_job":null}],` +
+		`"jobs":[{"job":"job-1","order":"o1","next_step":"s1","location":"b1","quantity":1}]}}`
+	events, err := parseEventStream([]byte(valid))
+	if err != nil {
+		t.Fatalf("valid day_snapshot rejected: %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("got %d events, want 1", len(events))
+	}
+	empty := `{"seq":0,"time":1,"type":"day_snapshot","payload":{"buffers":[],"resources":[],"jobs":[]}}`
+	if _, err := parseEventStream([]byte(empty)); err != nil {
+		t.Fatalf("empty day_snapshot rejected: %v", err)
+	}
+	// Push-source jobs in the real CLI carry empty order/next_step.
+	pushJob := `{"seq":0,"time":1,"type":"day_snapshot","payload":` +
+		`{"buffers":[],"resources":[],"jobs":[{"job":"job-1","order":"","next_step":"","location":"source/out","quantity":1}]}}`
+	if _, err := parseEventStream([]byte(pushJob)); err != nil {
+		t.Fatalf("push-source job snapshot rejected: %v", err)
+	}
+
+	payload := func(mutated string) string {
+		return `{"seq":0,"time":1,"type":"day_snapshot","payload":` + mutated + `}`
+	}
+	invalid := []string{
+		payload(`{"buffers":[{"buffer":"b1","item":"plate","quantity":3,"extra":1}],"resources":[],"jobs":[]}`),
+		payload(`{"buffers":[],"resources":[{"resource":"r1","status":"working","current_job":null}],"jobs":[]}`),
+		payload(`{"buffers":[],"resources":[{"resource":"r1","status":"idle"}],"jobs":[]}`),
+		payload(`{"buffers":[],"resources":[{"resource":"r1","status":"idle","current_job":42}],"jobs":[]}`),
+		payload(`{"buffers":[],"resources":[{"resource":"r1","status":"idle","current_job":""}],"jobs":[]}`),
+		payload(`{"buffers":[{"buffer":"b1","item":"plate","quantity":-1}],"resources":[],"jobs":[]}`),
+		payload(`{"buffers":[],"resources":[],"jobs":[{"job":"j1","order":"o1","next_step":"s1","location":"b1","quantity":-2}]}`),
+		payload(`{"buffers":{},"resources":[],"jobs":[]}`),
+		payload(`{"buffers":[],"resources":[],"jobs":[],"extra":[]}`),
+		payload(`{"buffers":[],"resources":[{"resource":"r1","status":"idle","current_job":null,"extra":1}],"jobs":[]}`),
+		payload(`{"buffers":[],"resources":[],"jobs":[{"job":"j1","order":"o1","next_step":"s1","location":"b1"}]}`),
+		payload(`{"buffers":[{"buffer":"b1","item":"plate","quantity":1.5}],"resources":[],"jobs":[]}`),
+		payload(`{"buffers":null,"resources":[],"jobs":[]}`),
+	}
+	for _, record := range invalid {
+		if _, err := parseEventStream([]byte(record)); err == nil {
+			t.Errorf("parseEventStream(%q) succeeded, want error", record)
+		}
+	}
+}
+
+func TestU8PreflightEstimateRejectsHugeQuantitiesWithoutInvokingCLI(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "cli-invoked")
+	t.Setenv("U8_MARKER_FILE", marker)
+	script := `#!/bin/sh
+touch "$U8_MARKER_FILE"
+cat >/dev/null
+printf '%s\n' '{"seq":0,"time":0,"type":"order_cancelled","payload":{"order":"o-1"}}'
+`
+	api := &server{cliPath: writeU8FakeCLI(t, script), timeout: time.Second}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/runs",
+		strings.NewReader(`{"schematic":`+u8HugeSchematicJSON+`,"scenario":{"horizonDays":5}}`))
+	response := httptest.NewRecorder()
+	api.run(response, request)
+	if response.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("huge quantities got status %d, want 413: %s", response.Code, response.Body.String())
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("CLI must not be invoked when pre-flight estimate exceeds budget (stat err=%v)", err)
+	}
+}
+
+func TestU8OutputExceedanceReturns413(t *testing.T) {
+	script := "#!/bin/sh\ncat >/dev/null\nhead -c 18000000 /dev/zero\n"
+	api := &server{cliPath: writeU8FakeCLI(t, script), timeout: 30 * time.Second}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/runs",
+		strings.NewReader(`{"schematic":`+validSchematicJSON+`,"scenario":{"horizonDays":1}}`))
+	response := httptest.NewRecorder()
+	api.run(response, request)
+	if response.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized simulator output got status %d, want 413: %s", response.Code, response.Body.String())
+	}
+}
+
 func TestCORSMiddleware(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusAccepted)

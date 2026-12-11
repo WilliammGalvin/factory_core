@@ -21,14 +21,58 @@ import (
 
 const (
 	maxRequestBytes = 1 << 20
-	maxOutputBytes  = 1 << 20
+	maxOutputBytes  = 16 << 20
 	maxErrorBytes   = 16 << 10
 	maxSafeInteger  = int64(1<<53 - 1)
 	runTimeout      = 120 * time.Second
 )
 
+var errOutputTooLarge = fmt.Errorf("simulator output exceeded the %d MiB limit", maxOutputBytes>>20)
+
 type runRequest struct {
 	Schematic json.RawMessage `json:"schematic"`
+	Scenario  json.RawMessage `json:"scenario,omitempty"`
+}
+
+// scenario is the normalized (defaults applied) form of the optional
+// scenario section of a run request. Every field is optional on the wire;
+// absent fields take the defaults in defaultScenario.
+type scenario struct {
+	HorizonDays int64              `json:"horizonDays"`
+	WarmupDays  int64              `json:"warmupDays"`
+	Seed        int64              `json:"seed"`
+	Orders      []scenarioOrder    `json:"orders"`
+	Calendars   []scenarioCalendar `json:"calendars"`
+}
+
+type scenarioOrder struct {
+	ID         string `json:"id"`
+	Item       string `json:"item"`
+	Quantity   int64  `json:"quantity"`
+	ReleaseDay int64  `json:"releaseDay"`
+	DueDay     *int64 `json:"dueDay,omitempty"`
+	Priority   *int64 `json:"priority,omitempty"`
+}
+
+type scenarioCalendar struct {
+	BlockID    string           `json:"blockId"`
+	PeriodDays int64            `json:"periodDays"`
+	Windows    []scenarioWindow `json:"windows"`
+}
+
+type scenarioWindow struct {
+	StartDay int64 `json:"startDay"`
+	EndDay   int64 `json:"endDay"`
+}
+
+func defaultScenario() scenario {
+	return scenario{
+		HorizonDays: 365,
+		WarmupDays:  0,
+		Seed:        1,
+		Orders:      []scenarioOrder{},
+		Calendars:   []scenarioCalendar{},
+	}
 }
 
 type schematic struct {
@@ -170,13 +214,24 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	model, payload, ok := decodeSchematicRequest(w, r)
+	model, scen, payload, ok := decodeRunRequest(w, r)
 	if !ok {
+		return
+	}
+
+	// Pre-flight size budget (KTD10): reject runs whose conservative
+	// output estimate exceeds the output cap before invoking the CLI.
+	if estimateOutputBytes(model, scen) > maxOutputBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "Estimated simulator output exceeds the 16 MB limit.")
 		return
 	}
 
 	events, stderr, err := s.execute(r.Context(), payload)
 	if err != nil {
+		if errors.Is(err, errOutputTooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "Simulator output exceeds the 16 MB limit.")
+			return
+		}
 		var exitError *exec.ExitError
 		if errors.As(err, &exitError) && exitError.ExitCode() == 1 {
 			diagnostics := strings.Split(strings.TrimSpace(stderr), "\n")
@@ -194,6 +249,10 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	source := "simulator"
+	// Demo fallback: only fires when the CLI emits nothing at all (empty
+	// stream). The current CLI streams real events, including
+	// day_snapshot lines, so this normally never triggers; when it does,
+	// the synthesized events are labeled source=demo (see U1).
 	if len(events) == 0 {
 		events, err = generateDemoEvents(model)
 		if err != nil {
@@ -238,7 +297,22 @@ func (s *server) verify(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, verificationResult{Valid: true, Message: message})
 }
 
+// decodeSchematicRequest decodes a verify request: schematic-only. A
+// scenario field, if sent, is ignored (neither validated nor forwarded).
 func decodeSchematicRequest(w http.ResponseWriter, r *http.Request) (schematic, []byte, bool) {
+	model, _, payload, ok := decodeRequest(w, r, false)
+	return model, payload, ok
+}
+
+// decodeRunRequest decodes a run request. When a scenario is present it is
+// validated and forwarded to the CLI as an envelope
+// {"schematic": {...}, "scenario": {...}}; without one the CLI receives
+// the bare schematic (the CLI accepts both and applies scenario defaults).
+func decodeRunRequest(w http.ResponseWriter, r *http.Request) (schematic, scenario, []byte, bool) {
+	return decodeRequest(w, r, true)
+}
+
+func decodeRequest(w http.ResponseWriter, r *http.Request, forRun bool) (schematic, scenario, []byte, bool) {
 	body := http.MaxBytesReader(w, r.Body, maxRequestBytes)
 	defer body.Close()
 	decoder := json.NewDecoder(body)
@@ -248,40 +322,510 @@ func decodeSchematicRequest(w http.ResponseWriter, r *http.Request) (schematic, 
 		var maxBytesError *http.MaxBytesError
 		if errors.As(err, &maxBytesError) {
 			writeError(w, http.StatusRequestEntityTooLarge, "Request body exceeds the 1 MB limit.")
-			return schematic{}, nil, false
+			return schematic{}, scenario{}, nil, false
 		}
 		writeError(w, http.StatusBadRequest, "Request body must be valid JSON with a schematic.")
-		return schematic{}, nil, false
+		return schematic{}, scenario{}, nil, false
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		writeError(w, http.StatusBadRequest, "Request body must contain exactly one JSON value.")
-		return schematic{}, nil, false
+		return schematic{}, scenario{}, nil, false
 	}
 	if len(request.Schematic) == 0 || bytes.Equal(bytes.TrimSpace(request.Schematic), []byte("null")) {
 		writeError(w, http.StatusBadRequest, "Request must include a schematic.")
-		return schematic{}, nil, false
+		return schematic{}, scenario{}, nil, false
 	}
 
 	var model schematic
 	if err := validateSchematicFields(request.Schematic); err != nil {
 		writeError(w, http.StatusBadRequest, "Schematic does not match the supported format.")
-		return schematic{}, nil, false
+		return schematic{}, scenario{}, nil, false
 	}
 	if err := decodeStrict(request.Schematic, &model); err != nil {
 		writeError(w, http.StatusBadRequest, "Schematic does not match the supported format.")
-		return schematic{}, nil, false
+		return schematic{}, scenario{}, nil, false
 	}
 	if err := validateSchematic(model); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		return schematic{}, nil, false
+		return schematic{}, scenario{}, nil, false
 	}
 
 	payload, err := json.Marshal(model)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Unable to encode schematic for simulator.")
-		return schematic{}, nil, false
+		return schematic{}, scenario{}, nil, false
 	}
-	return model, payload, true
+
+	scen := defaultScenario()
+	if forRun && len(request.Scenario) > 0 {
+		blockIDs := make(map[string]struct{}, len(model.Blocks))
+		for _, item := range model.Blocks {
+			blockIDs[item.ID] = struct{}{}
+		}
+		parsed, err := validateScenario(request.Scenario, blockIDs)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return schematic{}, scenario{}, nil, false
+		}
+		scen = parsed
+		envelope, err := json.Marshal(struct {
+			Schematic json.RawMessage `json:"schematic"`
+			Scenario  json.RawMessage `json:"scenario"`
+		}{Schematic: payload, Scenario: request.Scenario})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Unable to encode schematic for simulator.")
+			return schematic{}, scenario{}, nil, false
+		}
+		payload = envelope
+	}
+	return model, scen, payload, true
+}
+
+// validateScenario validates the optional scenario section of a run
+// request against the schematic's block ids. Any subset of the top-level
+// fields may be present (absent fields take defaults); unknown keys at
+// any level are rejected. All bounds violations are 400s.
+func validateScenario(raw json.RawMessage, blockIDs map[string]struct{}) (scenario, error) {
+	fail := func(message string) (scenario, error) {
+		return scenario{}, errors.New(message)
+	}
+	fields, err := decodeScenarioObject(raw)
+	if err != nil {
+		return fail("Scenario must be an object.")
+	}
+	if !hasOnlyKeys(fields, "horizonDays", "warmupDays", "seed", "orders", "calendars") {
+		return fail("Scenario contains an unsupported field.")
+	}
+
+	scen := defaultScenario()
+	if value, present := fields["horizonDays"]; present {
+		horizon, err := scenarioInt(value)
+		if err != nil || horizon < 1 {
+			return fail("Scenario horizonDays must be an integer of at least 1.")
+		}
+		scen.HorizonDays = horizon
+	}
+	if value, present := fields["warmupDays"]; present {
+		warmup, err := scenarioInt(value)
+		if err != nil {
+			return fail("Scenario warmupDays must be an integer.")
+		}
+		scen.WarmupDays = warmup
+	}
+	if scen.WarmupDays < 0 || scen.WarmupDays >= scen.HorizonDays {
+		return fail("Scenario warmupDays must satisfy 0 <= warmupDays < horizonDays.")
+	}
+	if value, present := fields["seed"]; present {
+		seed, err := scenarioInt(value)
+		if err != nil || seed < 0 {
+			return fail("Scenario seed must be an integer between 0 and 9007199254740991.")
+		}
+		scen.Seed = seed
+	}
+
+	if value, present := fields["orders"]; present {
+		rawOrders, err := decodeScenarioArray(value)
+		if err != nil {
+			return fail("Scenario orders must be an array.")
+		}
+		orders := make([]scenarioOrder, 0, len(rawOrders))
+		seenIDs := make(map[string]struct{}, len(rawOrders))
+		for _, rawOrder := range rawOrders {
+			orderFields, err := decodeScenarioObject(rawOrder)
+			if err != nil || !hasOnlyKeys(orderFields, "id", "item", "quantity", "releaseDay", "dueDay", "priority") {
+				return fail("Scenario orders entries contain unsupported fields.")
+			}
+			order := scenarioOrder{}
+			idRaw, ok := orderFields["id"]
+			if !ok {
+				return fail("Scenario order id is required.")
+			}
+			id, err := scenarioString(idRaw)
+			if err != nil {
+				return fail("Scenario order id must be a non-empty string.")
+			}
+			order.ID = id
+			if _, duplicate := seenIDs[id]; duplicate {
+				return fail("Scenario order ids must be unique.")
+			}
+			seenIDs[id] = struct{}{}
+			itemRaw, ok := orderFields["item"]
+			if !ok {
+				return fail("Scenario order item is required.")
+			}
+			item, err := scenarioString(itemRaw)
+			if err != nil {
+				return fail("Scenario order item must be a non-empty string.")
+			}
+			order.Item = item
+			quantityRaw, ok := orderFields["quantity"]
+			if !ok {
+				return fail("Scenario order quantity is required.")
+			}
+			quantity, err := scenarioInt(quantityRaw)
+			if err != nil || quantity < 1 {
+				return fail("Scenario order quantity must be an integer of at least 1.")
+			}
+			order.Quantity = quantity
+			releaseRaw, ok := orderFields["releaseDay"]
+			if !ok {
+				return fail("Scenario order releaseDay is required.")
+			}
+			releaseDay, err := scenarioInt(releaseRaw)
+			if err != nil || releaseDay < 0 || releaseDay >= scen.HorizonDays {
+				return fail("Scenario order releaseDay must satisfy 0 <= releaseDay < horizonDays.")
+			}
+			order.ReleaseDay = releaseDay
+			if dueRaw, present := orderFields["dueDay"]; present {
+				dueDay, err := scenarioInt(dueRaw)
+				if err != nil || dueDay < releaseDay {
+					return fail("Scenario order dueDay must not be before releaseDay.")
+				}
+				order.DueDay = &dueDay
+			}
+			if priorityRaw, present := orderFields["priority"]; present {
+				priority, err := scenarioInt(priorityRaw)
+				if err != nil {
+					return fail("Scenario order priority must be a safe integer.")
+				}
+				order.Priority = &priority
+			}
+			orders = append(orders, order)
+		}
+		scen.Orders = orders
+	}
+
+	if value, present := fields["calendars"]; present {
+		rawCalendars, err := decodeScenarioArray(value)
+		if err != nil {
+			return fail("Scenario calendars must be an array.")
+		}
+		calendars := make([]scenarioCalendar, 0, len(rawCalendars))
+		seenBlocks := make(map[string]struct{}, len(rawCalendars))
+		for _, rawCalendar := range rawCalendars {
+			calendarFields, err := decodeScenarioObject(rawCalendar)
+			if err != nil || !hasExactKeys(calendarFields, "blockId", "periodDays", "windows") {
+				return fail("Scenario calendars entries must have exactly blockId, periodDays, and windows.")
+			}
+			blockID, err := scenarioString(calendarFields["blockId"])
+			if err != nil {
+				return fail("Scenario calendar blockId must be a non-empty string.")
+			}
+			if _, known := blockIDs[blockID]; !known {
+				return fail("Scenario calendar blockId must reference a schematic block.")
+			}
+			if _, duplicate := seenBlocks[blockID]; duplicate {
+				return fail("Scenario calendar blockIds must be unique.")
+			}
+			seenBlocks[blockID] = struct{}{}
+			periodDays, err := scenarioInt(calendarFields["periodDays"])
+			if err != nil || periodDays < 1 {
+				return fail("Scenario calendar periodDays must be an integer of at least 1.")
+			}
+			rawWindows, err := decodeScenarioArray(calendarFields["windows"])
+			if err != nil {
+				return fail("Scenario calendar windows must be an array.")
+			}
+			windows := make([]scenarioWindow, 0, len(rawWindows))
+			for _, rawWindow := range rawWindows {
+				windowFields, err := decodeScenarioObject(rawWindow)
+				if err != nil || !hasExactKeys(windowFields, "startDay", "endDay") {
+					return fail("Scenario calendar windows must have exactly startDay and endDay.")
+				}
+				startDay, err := scenarioInt(windowFields["startDay"])
+				if err != nil {
+					return fail("Scenario calendar window startDay must be an integer.")
+				}
+				endDay, err := scenarioInt(windowFields["endDay"])
+				if err != nil || startDay < 0 || startDay >= endDay || endDay > periodDays {
+					return fail("Scenario calendar windows must satisfy 0 <= startDay < endDay <= periodDays.")
+				}
+				windows = append(windows, scenarioWindow{StartDay: startDay, EndDay: endDay})
+			}
+			calendars = append(calendars, scenarioCalendar{
+				BlockID: blockID, PeriodDays: periodDays, Windows: windows,
+			})
+		}
+		scen.Calendars = calendars
+	}
+	return scen, nil
+}
+
+func hasOnlyKeys(value map[string]json.RawMessage, keys ...string) bool {
+	allowed := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		allowed[key] = struct{}{}
+	}
+	for key := range value {
+		if _, exists := allowed[key]; !exists {
+			return false
+		}
+	}
+	return true
+}
+
+func decodeScenarioObject(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, errors.New("expected a JSON object")
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &object); err != nil || object == nil {
+		return nil, errors.New("expected a JSON object")
+	}
+	return object, nil
+}
+
+func decodeScenarioArray(raw json.RawMessage) ([]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, errors.New("expected a JSON array")
+	}
+	var array []json.RawMessage
+	if err := json.Unmarshal(trimmed, &array); err != nil {
+		return nil, errors.New("expected a JSON array")
+	}
+	if array == nil {
+		array = []json.RawMessage{}
+	}
+	return array, nil
+}
+
+func scenarioInt(raw json.RawMessage) (int64, error) {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return 0, errors.New("null is not an integer")
+	}
+	var value int64
+	if err := json.Unmarshal(raw, &value); err != nil ||
+		value < -maxSafeInteger || value > maxSafeInteger {
+		return 0, errors.New("not a safe integer")
+	}
+	return value, nil
+}
+
+func scenarioString(raw json.RawMessage) (string, error) {
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil || strings.TrimSpace(value) == "" {
+		return "", errors.New("not a non-empty string")
+	}
+	return value, nil
+}
+
+// estimateOutputBytes returns a conservative upper bound, in bytes, on
+// the NDJSON output of one run, using the schematic and the normalized
+// scenario (defaults applied). Runs whose estimate exceeds
+// maxOutputBytes are rejected with 413 before the CLI is invoked; the
+// capped stdout buffer in execute remains the hard backstop.
+//
+// Formula:
+//
+//	estimate = horizonDays * (snapshotUpperBound + perDayEventUpperBound)
+//
+// snapshotUpperBound is one day_snapshot line: a fixed envelope allowance
+// plus per-entry allowances for every buffer, resource, and job that can
+// appear. Buffers are counted generously (explicit buffer parts plus the
+// synthesized in/out buffers each processor and connection can create);
+// resources are one per processor block; jobs are bounded by the entity
+// counts (processors, connections, orders, blocks).
+//
+// perDayEventUpperBound counts events per day at 256 bytes each
+// (generous versus typical ~110-byte lines):
+//   - sources: ceil(quantityPerCycle / intervalTicks) units/day (the
+//     compiler maps intervalTicks to days). Each unit can emit a
+//     job_created plus stock changes, so units are counted, not cycles.
+//   - orders: ceil(orderQuantityTotal / horizonDays) units/day inflow,
+//     plus two amortized order lifecycle events per order.
+//   - processors: processing takes at least one day, so at most one
+//     start and one completion per block per day, plus one interrupt
+//     of slack (3 per processor block per day).
+//   - transports: each inflow unit can cross each connection once per
+//     day (job_moved), and each arrival can emit a stock_changed.
+//   - sinks: quantityPerCycle units/day consumed, counted as stock
+//     events, plus one stock_out allowance per sink block per day.
+//   - stock changes: at most 2 per buffer per day plus per-unit touches
+//     from inflow, processors, sinks, and transports; buffer turnover
+//     is amortized as ceil((capacity + initialStock) / horizonDays)
+//     units/day, so a huge capacity over a short horizon is expensive.
+//   - resource events: failure/repair slack of 2 per processor block
+//     per day plus one shift allowance per calendar window.
+//
+// The block capacityPerMinute daily gate is intentionally not used to
+// cap these terms (the estimate stays a pure upper bound on the
+// configured quantities). All arithmetic saturates at a huge cap so
+// absurd-but-valid integers yield a 413 instead of overflowing.
+func estimateOutputBytes(model schematic, scen scenario) int64 {
+	const bytesPerEvent = int64(256)
+
+	horizon := scen.HorizonDays
+	if horizon <= 0 {
+		horizon = defaultScenario().HorizonDays
+	}
+
+	type estimateSourcePart struct {
+		Item             string `json:"item"`
+		QuantityPerCycle int64  `json:"quantityPerCycle"`
+		IntervalTicks    int64  `json:"intervalTicks"`
+	}
+	type estimateBufferPart struct {
+		Item         string `json:"item"`
+		Capacity     int64  `json:"capacity"`
+		InitialStock int64  `json:"initialStock"`
+	}
+	type estimateSinkPart struct {
+		Item             string `json:"item"`
+		QuantityPerCycle int64  `json:"quantityPerCycle"`
+	}
+
+	var enabledBlocks, processorBlocks, explicitBuffers, sinkBlocks int64
+	var sourceUnitsPerDay, sinkUnitsPerDay int64
+	var bufferCapacityTotal, initialStockTotal int64
+	maxIDBytes, maxItemBytes := 0, 0
+	for _, item := range model.Blocks {
+		if len(item.ID) > maxIDBytes {
+			maxIDBytes = len(item.ID)
+		}
+	}
+	for _, item := range model.Blocks {
+		if !item.Config.Enabled {
+			continue
+		}
+		enabledBlocks++
+		for _, rawPart := range item.Config.Parts {
+			var header struct {
+				Type string `json:"type"`
+			}
+			if err := json.Unmarshal(rawPart, &header); err != nil {
+				continue
+			}
+			switch header.Type {
+			case "source":
+				var part estimateSourcePart
+				if err := json.Unmarshal(rawPart, &part); err != nil {
+					continue
+				}
+				interval := part.IntervalTicks
+				if interval <= 0 {
+					interval = 1
+				}
+				sourceUnitsPerDay = addSaturating(sourceUnitsPerDay,
+					ceilDivSaturating(nonNegative(part.QuantityPerCycle), interval))
+				if len(part.Item) > maxItemBytes {
+					maxItemBytes = len(part.Item)
+				}
+			case "processor":
+				processorBlocks = addSaturating(processorBlocks, 1)
+			case "buffer":
+				var part estimateBufferPart
+				if err := json.Unmarshal(rawPart, &part); err != nil {
+					continue
+				}
+				explicitBuffers = addSaturating(explicitBuffers, 1)
+				bufferCapacityTotal = addSaturating(bufferCapacityTotal, nonNegative(part.Capacity))
+				initialStockTotal = addSaturating(initialStockTotal, nonNegative(part.InitialStock))
+				if len(part.Item) > maxItemBytes {
+					maxItemBytes = len(part.Item)
+				}
+			case "sink":
+				var part estimateSinkPart
+				if err := json.Unmarshal(rawPart, &part); err != nil {
+					continue
+				}
+				sinkBlocks = addSaturating(sinkBlocks, 1)
+				sinkUnitsPerDay = addSaturating(sinkUnitsPerDay, nonNegative(part.QuantityPerCycle))
+				if len(part.Item) > maxItemBytes {
+					maxItemBytes = len(part.Item)
+				}
+			}
+		}
+	}
+
+	var orderUnitsTotal int64
+	for _, order := range scen.Orders {
+		orderUnitsTotal = addSaturating(orderUnitsTotal, nonNegative(order.Quantity))
+	}
+	var calendarWindows int64
+	for _, calendar := range scen.Calendars {
+		calendarWindows = addSaturating(calendarWindows, int64(len(calendar.Windows)))
+	}
+
+	orderUnitsPerDay := ceilDivSaturating(orderUnitsTotal, horizon)
+	bufferTurnoverPerDay := ceilDivSaturating(
+		addSaturating(bufferCapacityTotal, initialStockTotal), horizon)
+	inflowPerDay := addSaturating(addSaturating(sourceUnitsPerDay, orderUnitsPerDay),
+		bufferTurnoverPerDay)
+
+	connections := int64(len(model.Connections))
+	buffersUpper := explicitBuffers
+	buffersUpper = addSaturating(buffersUpper, mulSaturating(2, processorBlocks))
+	buffersUpper = addSaturating(buffersUpper, mulSaturating(2, connections))
+	buffersUpper = addSaturating(buffersUpper, enabledBlocks)
+	jobsUpper := processorBlocks
+	jobsUpper = addSaturating(jobsUpper, connections)
+	jobsUpper = addSaturating(jobsUpper, int64(len(scen.Orders)))
+	jobsUpper = addSaturating(jobsUpper, enabledBlocks)
+
+	bufferEntryBytes := int64(96 + maxIDBytes + maxItemBytes)
+	resourceEntryBytes := int64(96 + maxIDBytes)
+	jobEntryBytes := int64(128 + 2*maxIDBytes + maxItemBytes)
+	snapshotBytes := int64(96)
+	snapshotBytes = addSaturating(snapshotBytes, mulSaturating(buffersUpper, bufferEntryBytes))
+	snapshotBytes = addSaturating(snapshotBytes, mulSaturating(processorBlocks, resourceEntryBytes))
+	snapshotBytes = addSaturating(snapshotBytes, mulSaturating(jobsUpper, jobEntryBytes))
+
+	transportEvents := mulSaturating(inflowPerDay, connections)
+	stockEvents := mulSaturating(2, buffersUpper)
+	stockEvents = addSaturating(stockEvents, inflowPerDay)
+	stockEvents = addSaturating(stockEvents, mulSaturating(2, processorBlocks))
+	stockEvents = addSaturating(stockEvents, sinkUnitsPerDay)
+	stockEvents = addSaturating(stockEvents, transportEvents)
+
+	eventsPerDay := sourceUnitsPerDay
+	eventsPerDay = addSaturating(eventsPerDay, mulSaturating(2, ceilDivSaturating(int64(len(scen.Orders)), horizon)))
+	eventsPerDay = addSaturating(eventsPerDay, mulSaturating(3, processorBlocks))
+	eventsPerDay = addSaturating(eventsPerDay, transportEvents)
+	eventsPerDay = addSaturating(eventsPerDay, stockEvents)
+	eventsPerDay = addSaturating(eventsPerDay, sinkBlocks)
+	eventsPerDay = addSaturating(eventsPerDay, mulSaturating(2, processorBlocks))
+	eventsPerDay = addSaturating(eventsPerDay, calendarWindows)
+
+	perDayBytes := addSaturating(snapshotBytes, mulSaturating(eventsPerDay, bytesPerEvent))
+	return mulSaturating(horizon, perDayBytes)
+}
+
+func nonNegative(value int64) int64 {
+	if value < 0 {
+		return 0
+	}
+	return value
+}
+
+func ceilDivSaturating(quantity, divisor int64) int64 {
+	if quantity <= 0 {
+		return 0
+	}
+	if divisor <= 0 {
+		divisor = 1
+	}
+	return (quantity-1)/divisor + 1
+}
+
+func addSaturating(a, b int64) int64 {
+	const estimateCap = int64(1) << 62
+	if a >= estimateCap || b >= estimateCap || a > estimateCap-b {
+		return estimateCap
+	}
+	return a + b
+}
+
+func mulSaturating(a, b int64) int64 {
+	const estimateCap = int64(1) << 62
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	if a > estimateCap/b {
+		return estimateCap
+	}
+	return a * b
 }
 
 func decodeStrict(data []byte, target any) error {
@@ -560,7 +1104,7 @@ func (s *server) execute(parent context.Context, payload []byte) ([]json.RawMess
 	errorOutput := strings.TrimSpace(stderr.buffer.String())
 
 	if output.exceeded {
-		return nil, errorOutput, errors.New("simulator output exceeded the 1 MB limit")
+		return nil, errorOutput, errOutputTooLarge
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return nil, errorOutput, errors.New("simulator CLI exceeded the 120 second run limit")
@@ -590,7 +1134,7 @@ func (s *server) executeVerification(parent context.Context, payload []byte) (st
 	errorOutput := strings.TrimSpace(stderr.buffer.String())
 
 	if output.exceeded {
-		return "", errorOutput, errors.New("verification output exceeded the 1 MB limit")
+		return "", errorOutput, fmt.Errorf("verification output exceeded the %d MiB limit", maxOutputBytes>>20)
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return "", errorOutput, errors.New("verifier CLI exceeded the 120 second verification limit")
@@ -615,6 +1159,7 @@ var eventPayloadKeys = map[string]map[string]string{
 	"resource_shift":    {"resource": "string", "on_shift": "boolean"},
 	"stock_changed":     {"buffer": "string", "item": "string", "delta": "integer", "level": "integer"},
 	"stock_out":         {"buffer": "string", "item": "string", "shortfall": "integer"},
+	"day_snapshot":      {"buffers": "buffer_array", "resources": "resource_array", "jobs": "job_array"},
 }
 
 type simulationEvent struct {
@@ -907,9 +1452,164 @@ func validateEventPayload(eventType string, raw json.RawMessage) error {
 			if json.Unmarshal(payload[key], &value) != nil {
 				return fmt.Errorf("%s must be a boolean", key)
 			}
+		case "buffer_array":
+			if err := validateSnapshotBuffers(payload[key]); err != nil {
+				return err
+			}
+		case "resource_array":
+			if err := validateSnapshotResources(payload[key]); err != nil {
+				return err
+			}
+		case "job_array":
+			if err := validateSnapshotJobs(payload[key]); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// The day_snapshot composite kinds validate nested arrays strictly: exact
+// entry keys, non-empty strings, safe-integer non-negative quantities,
+// the resource status enum, and current_job always present as a
+// non-empty string or JSON null. Any violation is a stream contract
+// error (parse failure -> 500), never passed through to clients.
+func validateSnapshotBuffers(raw json.RawMessage) error {
+	entries, err := decodeEventArray(raw)
+	if err != nil {
+		return errors.New("buffers must be an array")
+	}
+	for _, entry := range entries {
+		fields, err := decodeEventObject(entry)
+		if err != nil || !hasExactKeys(fields, "buffer", "item", "quantity") {
+			return errors.New("buffer entries must have exactly buffer, item, and quantity")
+		}
+		if _, ok := eventString(fields["buffer"]); !ok {
+			return errors.New("buffer must be a non-empty string")
+		}
+		if _, ok := eventString(fields["item"]); !ok {
+			return errors.New("item must be a non-empty string")
+		}
+		if _, ok := eventNonNegativeInteger(fields["quantity"]); !ok {
+			return errors.New("buffer quantity must be a non-negative safe integer")
+		}
+	}
+	return nil
+}
+
+func validateSnapshotResources(raw json.RawMessage) error {
+	entries, err := decodeEventArray(raw)
+	if err != nil {
+		return errors.New("resources must be an array")
+	}
+	for _, entry := range entries {
+		fields, err := decodeEventObject(entry)
+		if err != nil || !hasExactKeys(fields, "resource", "status", "current_job") {
+			return errors.New("resource entries must have exactly resource, status, and current_job")
+		}
+		if _, ok := eventString(fields["resource"]); !ok {
+			return errors.New("resource must be a non-empty string")
+		}
+		status, ok := eventString(fields["status"])
+		if !ok {
+			return errors.New("status must be a non-empty string")
+		}
+		switch status {
+		case "idle", "busy", "down", "off_shift":
+		default:
+			return fmt.Errorf("resource status %q is not supported", status)
+		}
+		currentJob := bytes.TrimSpace(fields["current_job"])
+		if !bytes.Equal(currentJob, []byte("null")) {
+			if _, ok := eventString(fields["current_job"]); !ok {
+				return errors.New("current_job must be a non-empty string or null")
+			}
+		}
+	}
+	return nil
+}
+
+func validateSnapshotJobs(raw json.RawMessage) error {
+	entries, err := decodeEventArray(raw)
+	if err != nil {
+		return errors.New("jobs must be an array")
+	}
+	for _, entry := range entries {
+		fields, err := decodeEventObject(entry)
+		if err != nil || !hasExactKeys(fields, "job", "order", "next_step", "location", "quantity") {
+			return errors.New("job entries must have exactly job, order, next_step, location, and quantity")
+		}
+		for _, key := range []string{"job", "location"} {
+			if _, ok := eventString(fields[key]); !ok {
+				return fmt.Errorf("%s must be a non-empty string", key)
+			}
+		}
+		// order and next_step are strings but may be empty: push-source
+		// jobs in the real CLI snapshot carry "" for both.
+		for _, key := range []string{"order", "next_step"} {
+			if !eventStringAllowEmpty(fields[key]) {
+				return fmt.Errorf("%s must be a string", key)
+			}
+		}
+		if _, ok := eventNonNegativeInteger(fields["quantity"]); !ok {
+			return errors.New("job quantity must be a non-negative safe integer")
+		}
+	}
+	return nil
+}
+
+func decodeEventArray(raw json.RawMessage) ([]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, errors.New("expected a JSON array")
+	}
+	var array []json.RawMessage
+	if err := json.Unmarshal(trimmed, &array); err != nil {
+		return nil, errors.New("expected a JSON array")
+	}
+	if array == nil {
+		array = []json.RawMessage{}
+	}
+	return array, nil
+}
+
+func decodeEventObject(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, errors.New("expected a JSON object")
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &object); err != nil || object == nil {
+		return nil, errors.New("expected a JSON object")
+	}
+	return object, nil
+}
+
+func eventString(raw json.RawMessage) (string, bool) {
+	var value string
+	if json.Unmarshal(raw, &value) != nil || value == "" {
+		return "", false
+	}
+	return value, true
+}
+
+func eventStringAllowEmpty(raw json.RawMessage) bool {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return false
+	}
+	var value string
+	return json.Unmarshal(raw, &value) == nil
+}
+
+func eventNonNegativeInteger(raw json.RawMessage) (int64, bool) {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return 0, false
+	}
+	var value int64
+	if json.Unmarshal(raw, &value) != nil || value < 0 || value > maxSafeInteger {
+		return 0, false
+	}
+	return value, true
 }
 
 func hasExactKeys(value map[string]json.RawMessage, keys ...string) bool {
