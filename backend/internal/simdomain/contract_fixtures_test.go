@@ -1,4 +1,4 @@
-package main
+package simdomain
 
 import (
 	"os"
@@ -16,7 +16,7 @@ import (
 // fixtures, so drift between the duplicated contract implementations
 // fails loudly here instead of at demo time.
 func TestContractFixtures(t *testing.T) {
-	fixtures, err := filepath.Glob("../testdata/schematics/*.json")
+	fixtures, err := filepath.Glob("../../../testdata/schematics/*.json")
 	if err != nil {
 		t.Fatalf("glob contract fixtures: %v", err)
 	}
@@ -43,13 +43,13 @@ func TestContractFixtures(t *testing.T) {
 			continue
 		}
 
-		var model schematic
-		valid := validateSchematicFields(data) == nil
+		var model Schematic
+		valid := ValidateSchematicFields(data) == nil
 		if valid {
-			valid = decodeStrict(data, &model) == nil
+			valid = DecodeStrict(data, &model) == nil
 		}
 		if valid {
-			valid = validateSchematic(model) == nil
+			valid = ValidateSchematic(model) == nil
 		}
 		if valid != expectValid {
 			t.Errorf("fixture %s: valid = %v, want %v", name, valid, expectValid)
