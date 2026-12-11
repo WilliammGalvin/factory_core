@@ -49,7 +49,8 @@ export type SimulationEvent =
       "stock_out",
       { buffer: string; item: string; shortfall: number }
     >
-  | EventEnvelope<"day_snapshot", DaySnapshotPayload>;
+  | EventEnvelope<"day_snapshot", DaySnapshotPayload>
+  | EventEnvelope<"run_summary", RunSummaryPayload>;
 
 export type SimulationRunSource = "simulator" | "demo";
 
@@ -81,10 +82,77 @@ export interface DaySnapshotPayload {
   jobs: DaySnapshotJob[];
 }
 
+/**
+ * Trailing `run_summary` KPI record (U8/U9). Shapes below mirror the
+ * held backend validator exactly (`backend/internal/simdomain/events.go`
+ * at commit 8833339): exact keys at every level, non-negative safe
+ * integers for counts, finite non-negative numbers for rates/fractions,
+ * utilization/downtime within [0, 1], and 16-character lowercase hex
+ * model/scenario hashes.
+ */
+export interface RunSummaryProduct {
+  product: string;
+  completed: number;
+  throughputPerTick: number;
+  meanCycleTime: number;
+  p95CycleTime: number;
+}
+
+export interface RunSummaryResource {
+  resource: string;
+  /** Fraction of the measured window busy, 0..1. */
+  utilization: number;
+  /** Fraction of the measured window down, 0..1. */
+  downtimeFraction: number;
+  jobsProcessed: number;
+}
+
+export interface RunSummaryBuffer {
+  buffer: string;
+  meanLevel: number;
+  maxLevel: number;
+  meanWait: number;
+}
+
+export interface RunSummaryKpis {
+  windowStart: number;
+  windowEnd: number;
+  products: RunSummaryProduct[];
+  resources: RunSummaryResource[];
+  buffers: RunSummaryBuffer[];
+  meanWip: number;
+  ordersCompleted: number;
+  ordersLate: number;
+  stockoutEvents: number;
+}
+
+export interface RunSummaryMeta {
+  seed: number;
+  horizonDays: number;
+  warmupDays: number;
+  eventsProcessed: number;
+  /** 16-character lowercase hex. */
+  modelHash: string;
+  /** 16-character lowercase hex. */
+  scenarioHash: string;
+  libraryVersion: string;
+}
+
+export interface RunSummaryPayload {
+  kpis: RunSummaryKpis;
+  meta: RunSummaryMeta;
+}
+
 export interface SimulationRunResult {
   status: "completed";
   source: SimulationRunSource;
   events: SimulationEvent[];
+  /**
+   * Parsed trailing `run_summary` record when the stream carried one.
+   * Demo runs and pre-U8 backends omit it, so consumers must keep the
+   * client-derived fallbacks (`analytics.ts`) for those streams.
+   */
+  summary?: RunSummaryPayload;
 }
 
 export interface SimulationPlaybackState {
@@ -114,6 +182,7 @@ const EVENT_PAYLOAD_KEYS = {
   stock_changed: ["buffer", "item", "delta", "level"],
   stock_out: ["buffer", "item", "shortfall"],
   day_snapshot: ["buffers", "resources", "jobs"],
+  run_summary: ["kpis", "meta"],
 } as const;
 
 const DAY_SNAPSHOT_STATUSES: readonly string[] = [
@@ -182,6 +251,147 @@ function isValidDaySnapshotPayload(value: Record<string, unknown>): boolean {
   return true;
 }
 
+function isNonNegativeNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function isLowerHex16(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{16}$/.test(value);
+}
+
+function isValidRunSummaryProduct(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, [
+      "product",
+      "completed",
+      "throughputPerTick",
+      "meanCycleTime",
+      "p95CycleTime",
+    ]) &&
+    isString(value.product) &&
+    isNonNegativeInteger(value.completed) &&
+    isNonNegativeNumber(value.throughputPerTick) &&
+    isNonNegativeNumber(value.meanCycleTime) &&
+    isNonNegativeNumber(value.p95CycleTime)
+  );
+}
+
+function isValidRunSummaryResource(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, [
+      "resource",
+      "utilization",
+      "downtimeFraction",
+      "jobsProcessed",
+    ]) &&
+    isString(value.resource) &&
+    isNonNegativeNumber(value.utilization) &&
+    value.utilization <= 1 &&
+    isNonNegativeNumber(value.downtimeFraction) &&
+    value.downtimeFraction <= 1 &&
+    isNonNegativeInteger(value.jobsProcessed)
+  );
+}
+
+function isValidRunSummaryBuffer(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["buffer", "meanLevel", "maxLevel", "meanWait"]) &&
+    isString(value.buffer) &&
+    isNonNegativeNumber(value.meanLevel) &&
+    isNonNegativeInteger(value.maxLevel) &&
+    isNonNegativeNumber(value.meanWait)
+  );
+}
+
+function isValidRunSummaryKpis(value: unknown): boolean {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, [
+      "windowStart",
+      "windowEnd",
+      "products",
+      "resources",
+      "buffers",
+      "meanWip",
+      "ordersCompleted",
+      "ordersLate",
+      "stockoutEvents",
+    ])
+  ) {
+    return false;
+  }
+  const windowStart = value.windowStart;
+  const windowEnd = value.windowEnd;
+  if (
+    !isNonNegativeInteger(windowStart) ||
+    !isNonNegativeInteger(windowEnd) ||
+    windowEnd < windowStart
+  ) {
+    return false;
+  }
+  if (!isNonNegativeNumber(value.meanWip)) {
+    return false;
+  }
+  for (const key of ["ordersCompleted", "ordersLate", "stockoutEvents"] as const) {
+    if (!isNonNegativeInteger(value[key])) {
+      return false;
+    }
+  }
+  return (
+    Array.isArray(value.products) &&
+    value.products.every(isValidRunSummaryProduct) &&
+    Array.isArray(value.resources) &&
+    value.resources.every(isValidRunSummaryResource) &&
+    Array.isArray(value.buffers) &&
+    value.buffers.every(isValidRunSummaryBuffer)
+  );
+}
+
+function isValidRunSummaryMeta(value: unknown): boolean {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, [
+      "seed",
+      "horizonDays",
+      "warmupDays",
+      "eventsProcessed",
+      "modelHash",
+      "scenarioHash",
+      "libraryVersion",
+    ])
+  ) {
+    return false;
+  }
+  const horizonDays = value.horizonDays;
+  const warmupDays = value.warmupDays;
+  if (
+    !isNonNegativeInteger(value.seed) ||
+    !isNonNegativeInteger(horizonDays) ||
+    horizonDays < 1 ||
+    !isNonNegativeInteger(warmupDays) ||
+    warmupDays >= horizonDays ||
+    !isNonNegativeInteger(value.eventsProcessed) ||
+    !isLowerHex16(value.modelHash) ||
+    !isLowerHex16(value.scenarioHash) ||
+    !isString(value.libraryVersion)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isValidRunSummaryPayload(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["kpis", "meta"]) &&
+    isValidRunSummaryKpis(value.kpis) &&
+    isValidRunSummaryMeta(value.meta)
+  );
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -219,6 +429,10 @@ function isValidPayload(type: string, value: unknown): boolean {
 
   if (type === "day_snapshot") {
     return isValidDaySnapshotPayload(value);
+  }
+
+  if (type === "run_summary") {
+    return isValidRunSummaryPayload(value);
   }
 
   return keys.every((key) => {
@@ -267,11 +481,16 @@ export function parseSimulationRunResult(
   }
 
   assertOrderedEvents(value.events);
+  assertRunSummaryPlacement(value.events);
 
+  const last = value.events[value.events.length - 1];
+  const summary =
+    last?.type === "run_summary" ? last.payload : undefined;
   return {
     status: "completed",
     source: value.source,
     events: [...value.events],
+    ...(summary ? { summary } : {}),
   };
 }
 
@@ -416,6 +635,28 @@ function getEventIndex(
   return low;
 }
 
+/**
+ * Mirror of the held Go stream rule: a run may carry at most one
+ * `run_summary` record and it must be the final record. An absent summary
+ * is valid (demo runs and pre-U8 backends).
+ */
+function assertRunSummaryPlacement(
+  events: readonly SimulationEvent[],
+): void {
+  const summaryIndexes = events.flatMap((event, index) =>
+    event.type === "run_summary" ? [index] : [],
+  );
+  if (summaryIndexes.length > 1) {
+    throw new Error("Simulation stream may contain only one run_summary.");
+  }
+  if (
+    summaryIndexes.length === 1 &&
+    summaryIndexes[0] !== events.length - 1
+  ) {
+    throw new Error("run_summary must be the final simulation event.");
+  }
+}
+
 function assertOrderedEvents(events: readonly SimulationEvent[]): void {
   for (let index = 1; index < events.length; index += 1) {
     if (events[index].seq <= events[index - 1].seq) {
@@ -460,5 +701,6 @@ export function parseSimulationEventStream(output: string): SimulationEvent[] {
     events.push(value);
   }
 
+  assertRunSummaryPlacement(events);
   return events;
 }

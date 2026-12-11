@@ -16,16 +16,22 @@ import {
 } from "lucide-react";
 import {
   buildDayIndex,
+  formatMegabytes,
+  getBudgetFillPercent,
+  getBudgetTone,
   getPlayedEvents,
   getPlaybackEndTime,
   getPlaybackStartTime,
   PLAYBACK_SPEEDS,
   resolveSnapshotDay,
+  type BudgetTone,
   type FactoryResults,
+  type RunSummaryPayload,
   type SimulationEvent,
   type SimulationPlaybackState,
   type SimulationRunSource,
 } from "@orbit/sim-view";
+import type { RunEstimateState } from "./hooks/use-run-flow";
 import { EVENT_TONE_CLASSES, formatEvent } from "./event-format";
 import { ResultsBoard } from "./orders-board";
 import { useDialogFocus } from "./dialog-focus";
@@ -64,6 +70,10 @@ export interface SimulationRunBarProps {
   capacities?: ReadonlyMap<string, number>;
   /** Client-derived run results (U6); enables the Results board dialog. */
   results?: FactoryResults | null;
+  /** Trailing backend KPI summary (U8); preferred over derivations. */
+  summary?: RunSummaryPayload | null;
+  /** Debounced output-size estimate for the budget meter (U9). */
+  estimate?: RunEstimateState | null;
   onPlaybackToggle(): void;
   onPlaybackSeek(time: number): void;
   onPlaybackRestart(): void;
@@ -97,11 +107,140 @@ export function getPlaybackDayBounds(playback: SimulationPlaybackState): {
   };
 }
 
+const BUDGET_TONE_FILL: Record<BudgetTone, string> = {
+  green: "bg-[var(--sim-status-completed)]",
+  amber: "bg-[var(--sim-status-warning)]",
+  red: "bg-[var(--sim-status-error)]",
+};
+
+const BUDGET_TONE_TEXT: Record<BudgetTone, string> = {
+  green: "text-[var(--sim-status-completed-text)]",
+  amber: "text-[var(--sim-status-warning-text)]",
+  red: "text-[var(--sim-status-error-text)]",
+};
+
+export interface RunBudgetMeterProps {
+  estimate?: RunEstimateState | null;
+  /** Compact one-line form for the run bar; the schedule panel uses full. */
+  compact?: boolean;
+}
+
+/**
+ * Estimated run output vs the Go endpoint's 16 MiB budget (U9). Pure
+ * presentation over `estimate`; a failed estimate renders "estimate
+ * unavailable" and never blocks running.
+ */
+export function RunBudgetMeter({
+  estimate,
+  compact = false,
+}: RunBudgetMeterProps) {
+  if (!estimate || estimate.status === "idle") {
+    return null;
+  }
+  if (estimate.status === "loading") {
+    return (
+      <p
+        role="status"
+        className="text-[10px] text-[var(--sim-text-muted)]"
+      >
+        Estimating output size…
+      </p>
+    );
+  }
+  if (estimate.status === "unavailable") {
+    return (
+      <p
+        role="status"
+        className="text-[10px] text-[var(--sim-text-muted)]"
+        title="The estimate endpoint did not answer; running is still available."
+      >
+        estimate unavailable
+      </p>
+    );
+  }
+
+  const { estimatedBytes, budgetBytes } = estimate;
+  const tone = getBudgetTone(estimatedBytes, budgetBytes);
+  const fill = getBudgetFillPercent(estimatedBytes, budgetBytes);
+  const overBudget = estimatedBytes >= budgetBytes;
+  const label = `${formatMegabytes(estimatedBytes)} / ${formatMegabytes(budgetBytes)}`;
+
+  if (compact) {
+    return (
+      <div
+        className="flex items-center gap-2 text-[10px] text-[var(--sim-text-muted)]"
+        title={`Estimated output ${label} (${Math.round((estimatedBytes / budgetBytes) * 100)}% of the 16 MiB run budget)`}
+      >
+        <span className="shrink-0 font-semibold uppercase tracking-wide">
+          Output
+        </span>
+        <div
+          role="meter"
+          aria-label="Estimated run output budget"
+          aria-valuemin={0}
+          aria-valuemax={budgetBytes}
+          aria-valuenow={estimatedBytes}
+          className="h-1.5 w-24 overflow-hidden rounded-full bg-[var(--sim-surface-active)]"
+        >
+          <div
+            className={`h-full ${BUDGET_TONE_FILL[tone]}`}
+            style={{ width: `${fill}%` }}
+          />
+        </div>
+        <span className={`shrink-0 font-mono ${BUDGET_TONE_TEXT[tone]}`}>
+          {label}
+        </span>
+        {overBudget && (
+          <span className="shrink-0 font-semibold text-[var(--sim-status-error-text)]">
+            over budget
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-1 text-xs text-[var(--sim-text-secondary)]">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <span className="font-medium">
+          Estimated output
+          {overBudget && (
+            <span className="ml-2 font-semibold uppercase tracking-wide text-[var(--sim-status-error-text)]">
+              over budget
+            </span>
+          )}
+        </span>
+        <span className={`font-mono ${BUDGET_TONE_TEXT[tone]}`}>{label}</span>
+      </div>
+      <div
+        role="meter"
+        aria-label="Estimated run output budget"
+        aria-valuemin={0}
+        aria-valuemax={budgetBytes}
+        aria-valuenow={estimatedBytes}
+        className="h-2 w-full overflow-hidden rounded-full bg-[var(--sim-surface-active)]"
+      >
+        <div
+          className={`h-full ${BUDGET_TONE_FILL[tone]}`}
+          style={{ width: `${fill}%` }}
+        />
+      </div>
+      <p className="text-[10px] text-[var(--sim-text-muted)]">
+        {overBudget
+          ? "At or over the 16 MiB budget — reduce horizon or quantities before running."
+          : `${Math.round((estimatedBytes / budgetBytes) * 100)}% of the 16 MiB run output budget.`}
+      </p>
+    </div>
+  );
+}
+
 export function SimulationRunBar({
   playback,
   source,
   capacities,
   results,
+  summary,
+  estimate,
   onPlaybackToggle,
   onPlaybackSeek,
   onPlaybackRestart,
@@ -333,6 +472,7 @@ export function SimulationRunBar({
             Day {currentDayLabel} of {maxDay}. {playedEvents.length} of{" "}
             {playback.events.length} events played.
           </p>
+          <RunBudgetMeter estimate={estimate} compact />
         </div>
         <div
           aria-hidden="true"
@@ -618,7 +758,7 @@ export function SimulationRunBar({
                 </button>
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-                <ResultsBoard results={results} />
+                <ResultsBoard results={results} summary={summary} />
               </div>
             </div>
           </div>,

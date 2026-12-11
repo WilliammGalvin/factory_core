@@ -439,3 +439,177 @@ describe("simulation event contract", () => {
     }
   });
 });
+
+function runSummaryPayload(): Record<string, unknown> {
+  return {
+    kpis: {
+      windowStart: 0,
+      windowEnd: 10,
+      products: [
+        {
+          product: "widget",
+          completed: 4,
+          throughputPerTick: 0.4,
+          meanCycleTime: 2.5,
+          p95CycleTime: 4,
+        },
+      ],
+      resources: [
+        {
+          resource: "Cutter",
+          utilization: 0.75,
+          downtimeFraction: 0.05,
+          jobsProcessed: 4,
+        },
+      ],
+      buffers: [
+        { buffer: "Cutter/in", meanLevel: 1.5, maxLevel: 3, meanWait: 0.25 },
+      ],
+      meanWip: 2,
+      ordersCompleted: 4,
+      ordersLate: 1,
+      stockoutEvents: 2,
+    },
+    meta: {
+      seed: 1,
+      horizonDays: 10,
+      warmupDays: 0,
+      eventsProcessed: 42,
+      modelHash: "0123456789abcdef",
+      scenarioHash: "fedcba9876543210",
+      libraryVersion: "1.0.0",
+    },
+  };
+}
+
+function summaryEvent(seq = 2, time = 10) {
+  return {
+    seq,
+    time,
+    type: "run_summary",
+    payload: runSummaryPayload(),
+  };
+}
+
+describe("run_summary contract", () => {
+  it("accepts a valid trailing summary and exposes it on parsed results", () => {
+    const event = summaryEvent();
+    expect(isSimulationEvent(event)).toBe(true);
+
+    const result = parseSimulationRunResult({
+      status: "completed",
+      source: "simulator",
+      events: [event],
+    });
+    expect(result.summary).toEqual(runSummaryPayload());
+    expect(result.events).toEqual([event]);
+
+    const stream = parseSimulationEventStream(JSON.stringify(event));
+    expect(stream).toEqual([event]);
+
+    // The held Go validator also accepts empty KPI lists with zero totals.
+    const empty = {
+      ...event,
+      payload: {
+        kpis: {
+          windowStart: 0,
+          windowEnd: 5,
+          products: [],
+          resources: [],
+          buffers: [],
+          meanWip: 0,
+          ordersCompleted: 0,
+          ordersLate: 0,
+          stockoutEvents: 0,
+        },
+        meta: {
+          seed: 1,
+          horizonDays: 5,
+          warmupDays: 0,
+          eventsProcessed: 0,
+          modelHash: "0123456789abcdef",
+          scenarioHash: "fedcba9876543210",
+          libraryVersion: "1.0.0",
+        },
+      },
+    };
+    expect(isSimulationEvent(empty)).toBe(true);
+  });
+
+  it("keeps absent summaries valid (demo and pre-U8 backends)", () => {
+    expect(
+      parseSimulationRunResult({
+        status: "completed",
+        source: "demo",
+        events: [],
+      }),
+    ).toEqual({ status: "completed", source: "demo", events: [] });
+  });
+
+  it("rejects extra nested keys and wrong types", () => {
+    const base = runSummaryPayload() as {
+      kpis: Record<string, unknown>;
+      meta: Record<string, unknown>;
+    };
+    const invalidPayloads: unknown[] = [
+      { ...base, kpis: { ...base.kpis, extra: 1 } },
+      {
+        ...base,
+        kpis: { ...base.kpis, ordersCompleted: "4" },
+      },
+      {
+        ...base,
+        kpis: {
+          ...base.kpis,
+          resources: [
+            {
+              ...(base.kpis.resources as Array<Record<string, unknown>>)[0],
+              utilization: 1.1,
+            },
+          ],
+        },
+      },
+      { ...base, kpis: { ...base.kpis, meanWip: -0.1 } },
+      { ...base, kpis: { ...base.kpis, windowStart: 9, windowEnd: 8 } },
+      { ...base, meta: { ...base.meta, horizonDays: 0 } },
+      { ...base, meta: { ...base.meta, modelHash: "0123456789ABCDEF" } },
+      { ...base, meta: { ...base.meta, warmupDays: 10 } },
+      { ...base, meta: { ...base.meta, extra: true } },
+    ];
+    for (const payload of invalidPayloads) {
+      expect(isSimulationEvent({ seq: 0, time: 10, type: "run_summary", payload })).toBe(false);
+    }
+  });
+
+  it("enforces at most one summary and that it is last", () => {
+    const summary = summaryEvent(2, 10);
+    const later = {
+      seq: 3,
+      time: 11,
+      type: "order_cancelled",
+      payload: { order: "order-1" },
+    };
+
+    expect(() =>
+      parseSimulationRunResult({
+        status: "completed",
+        source: "simulator",
+        events: [summary, later],
+      }),
+    ).toThrow("run_summary must be the final simulation event");
+
+    expect(() =>
+      parseSimulationRunResult({
+        status: "completed",
+        source: "simulator",
+        events: [summary, summaryEvent(3, 10)],
+      }),
+    ).toThrow("only one run_summary");
+
+    expect(() =>
+      parseSimulationEventStream(
+        [JSON.stringify(summary), JSON.stringify(later)].join("\n"),
+      ),
+    ).toThrow("run_summary must be the final simulation event");
+  });
+});

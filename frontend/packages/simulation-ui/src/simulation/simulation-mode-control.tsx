@@ -42,8 +42,13 @@ export interface RunFeedback {
   guidance?: string;
   /** Full untruncated simulator text (500 responses). */
   details?: string;
-  /** Structured verification diagnostics (422 responses). */
-  errors?: Array<{ message: string; blockId?: string }>;
+  /** Structured verification diagnostics (422 responses, U8 shapes). */
+  errors?: Array<{
+    message: string;
+    severity?: "error" | "warning" | "info";
+    path?: string;
+    blockId?: string;
+  }>;
 }
 
 export function SimulationModeControl({

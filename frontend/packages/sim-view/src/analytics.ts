@@ -1,5 +1,13 @@
 import { buildDayIndex } from "./daily-state";
-import type { DaySnapshotStatus, SimulationEvent } from "./run-events";
+import type {
+  DaySnapshotStatus,
+  RunSummaryBuffer,
+  RunSummaryMeta,
+  RunSummaryPayload,
+  RunSummaryProduct,
+  RunSummaryResource,
+  SimulationEvent,
+} from "./run-events";
 import type { SimulationSchedule } from "./simulation-model";
 
 /**
@@ -159,6 +167,167 @@ export interface FactoryResults {
   utilization: ResourceUtilization[];
   wipSeries: WipPoint[];
   throughputSeries: ThroughputPoint[];
+}
+
+/**
+ * Which surface supplied the displayed KPI values. `backend` means the
+ * trailing `run_summary` record (U8) was present; `derived` means the U6
+ * client derivations are the only source (demo streams and pre-U8 APIs).
+ */
+export type ResultsKpiSource = "backend" | "derived";
+
+export interface PreferredResultsKpis {
+  source: ResultsKpiSource;
+  /** Backend KPI window (post-warmup); undefined for derived results. */
+  windowStart?: number;
+  windowEnd?: number;
+  ordersCompleted: number;
+  ordersLate: number;
+  stockoutEvents: number;
+  /** Whole-window backend mean WIP; only defined for backend summaries. */
+  meanWip?: number;
+  products: RunSummaryProduct[];
+  resources: RunSummaryResource[];
+  buffers: RunSummaryBuffer[];
+  meta?: RunSummaryMeta;
+}
+
+/**
+ * Tile preference rule (KTD2/KTD3): when the stream carried a
+ * `run_summary`, its post-warmup KPIs are the ground truth for whole-run
+ * tiles; otherwise the client derivations remain the fallback. Per-day
+ * series (`wipSeries`, `throughputSeries`) always stay client-derived
+ * because the summary is whole-window only.
+ *
+ * Mapping is by identifier string exactly as emitted; no aliasing or
+ * block resolution happens here (the wire names are authoritative).
+ */
+export function preferRunKpis(
+  results: FactoryResults,
+  summary?: RunSummaryPayload | null,
+): PreferredResultsKpis {
+  if (summary) {
+    const { kpis, meta } = summary;
+    return {
+      source: "backend",
+      windowStart: kpis.windowStart,
+      windowEnd: kpis.windowEnd,
+      ordersCompleted: kpis.ordersCompleted,
+      ordersLate: kpis.ordersLate,
+      stockoutEvents: kpis.stockoutEvents,
+      meanWip: kpis.meanWip,
+      products: kpis.products,
+      resources: kpis.resources,
+      buffers: kpis.buffers,
+      meta,
+    };
+  }
+  return {
+    source: "derived",
+    ordersCompleted: results.orderTotals.completed,
+    ordersLate: results.orderTotals.late,
+    stockoutEvents: results.stockOuts.count,
+    products: [],
+    resources: [],
+    buffers: [],
+  };
+}
+
+export interface PreferredUtilizationRow {
+  resource: string;
+  /** Busy/utilization fraction, 0..1. */
+  utilization: number;
+  /** Down/downtime fraction, 0..1. */
+  downtimeFraction: number;
+  jobsProcessed?: number;
+  snapshotDays?: number;
+  offShiftFraction?: number;
+  idleFraction?: number;
+  source: ResultsKpiSource;
+}
+
+/**
+ * Utilization preference: backend utilization/downtime per resource when
+ * the summary is present, falling back to the U6 day-end snapshot
+ * fractions when absent. Off-shift/idle fractions stay snapshot-derived
+ * even with a summary because the backend report does not carry them.
+ */
+export function preferUtilization(
+  results: FactoryResults,
+  summary?: RunSummaryPayload | null,
+): PreferredUtilizationRow[] {
+  if (!summary) {
+    return results.utilization.map((entry) => ({
+      resource: entry.resource,
+      utilization: entry.busyFraction,
+      downtimeFraction: entry.downFraction,
+      snapshotDays: entry.snapshotDays,
+      offShiftFraction: entry.offShiftFraction,
+      idleFraction: entry.idleFraction,
+      source: "derived",
+    }));
+  }
+  return summary.kpis.resources.map((entry) => {
+    const derived = results.utilization.find(
+      (candidate) => candidate.resource === entry.resource,
+    );
+    return {
+      resource: entry.resource,
+      utilization: entry.utilization,
+      downtimeFraction: entry.downtimeFraction,
+      jobsProcessed: entry.jobsProcessed,
+      snapshotDays: derived?.snapshotDays,
+      offShiftFraction: derived?.offShiftFraction,
+      idleFraction: derived?.idleFraction,
+      source: "backend",
+    };
+  });
+}
+
+/** The Go run endpoint's output budget (16 MiB), mirrored client-side. */
+export const RUN_OUTPUT_BUDGET_BYTES = 16 * 1024 * 1024;
+
+export type BudgetTone = "green" | "amber" | "red";
+
+/**
+ * Budget meter bands: green below 50% of the budget, amber below 85%,
+ * red at or above 85% (with 100%+ also flagged as over budget by the
+ * caller). The estimate endpoint returns bytes, not percentages.
+ */
+export function getBudgetTone(
+  estimatedBytes: number,
+  budgetBytes: number = RUN_OUTPUT_BUDGET_BYTES,
+): BudgetTone {
+  if (!Number.isFinite(estimatedBytes) || !(budgetBytes > 0)) {
+    return "red";
+  }
+  const ratio = Math.max(0, estimatedBytes) / budgetBytes;
+  if (ratio < 0.5) {
+    return "green";
+  }
+  if (ratio < 0.85) {
+    return "amber";
+  }
+  return "red";
+}
+
+/** Meter fill width, clamped to 0..100 percent. */
+export function getBudgetFillPercent(
+  estimatedBytes: number,
+  budgetBytes: number = RUN_OUTPUT_BUDGET_BYTES,
+): number {
+  if (!(budgetBytes > 0) || !Number.isFinite(estimatedBytes)) {
+    return 100;
+  }
+  return Math.min(100, Math.max(0, (estimatedBytes / budgetBytes) * 100));
+}
+
+/** Human label for the meter: MB with one decimal, matching the task copy. */
+export function formatMegabytes(bytes: number): string {
+  if (!Number.isFinite(bytes)) {
+    return "— MB";
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 const PUSH_ORDER_PREFIX = "push-";

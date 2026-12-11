@@ -1,7 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { SimulationState, type SimulationBlock } from "@orbit/sim-view";
-import { FactorySimulationEditor } from "../src/simulation/factory-simulation-editor";
+import {
+  FactorySimulationEditor,
+  RunDiagnosticsList,
+} from "../src/simulation/factory-simulation-editor";
 import { BlockInspector } from "../src/simulation/block-inspector";
 import { ConnectionInspector } from "../src/simulation/connection-inspector";
 import { SimulationModeControl } from "../src/simulation/simulation-mode-control";
@@ -127,5 +130,38 @@ describe("connection endpoint editor", () => {
     expect(html).toContain("Connection target block");
     expect(html).toContain("Metal source");
     expect(html).toContain("Product sink");
+  });
+});
+
+describe("structured diagnostics list", () => {
+  it("renders severity, path, block link, and legacy string entries", () => {
+    const html = renderToStaticMarkup(
+      <RunDiagnosticsList
+        diagnostics={[
+          {
+            severity: "error",
+            path: "/blocks/0/wires",
+            message: "source has no outgoing connection",
+            blockId: "source",
+          },
+          {
+            severity: "warning",
+            path: "schedule.orders[0]",
+            message: "due day precedes release day",
+          },
+          { message: "verification failed" },
+        ]}
+        blocks={[sourceBlock, sinkBlock]}
+        onSelectBlock={() => {}}
+      />,
+    );
+    expect(html).toContain("error");
+    expect(html).toContain("/blocks/0/wires");
+    expect(html).toContain('title="Select block source"');
+    expect(html).toContain("warning");
+    expect(html).toContain("schedule.orders[0]");
+    // Legacy strings keep rendering as plain list items without badges.
+    expect(html).toContain("verification failed");
+    expect(html).not.toContain('title="Select block sink"');
   });
 });

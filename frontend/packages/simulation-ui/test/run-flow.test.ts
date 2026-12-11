@@ -1,12 +1,15 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createPlaybackState,
   setPlaybackSpeed,
   type SimulationRunRequest,
 } from "@orbit/sim-view";
 import {
+  activateDiagnosticBlock,
+  createRunEstimateController,
   createRunFlowLifecycle,
   createRunFlowRunner,
+  getEstimateUrl,
   mapRunHttpError,
   matchDiagnosticBlockId,
   normalizeRunDiagnostics,
@@ -59,8 +62,8 @@ describe("normalizeRunDiagnostics", () => {
     ).toEqual([
       { message: "source 'feeder' has no outgoing connection" },
       { message: "buffer 'raw' is unreachable", blockId: "raw-buffer" },
-      { message: "bad delay" },
-      { message: "invalid quantity", blockId: "cutter" },
+      { message: "bad delay", severity: "error", path: "/blocks/1" },
+      { message: "invalid quantity", severity: "error", path: "/blocks/2", blockId: "cutter" },
     ]);
   });
 
@@ -154,7 +157,12 @@ describe("mapRunHttpError", () => {
       context,
     );
     expect(feedback.errors).toEqual([
-      { message: "bad", blockId: "feeder" },
+      {
+        message: "bad",
+        severity: "error",
+        path: "/blocks/0",
+        blockId: "feeder",
+      },
     ]);
   });
 
@@ -369,5 +377,159 @@ describe("restartPlayback", () => {
     expect(restarted.currentTime).toBe(0);
     expect(restarted.isPlaying).toBe(true);
     expect(restarted.speed).toBe(2);
+  });
+});
+
+describe("getEstimateUrl", () => {
+  it("derives the sibling estimate path from absolute and relative run endpoints", () => {
+    expect(getEstimateUrl("http://api.test/api/v1/runs")).toBe(
+      "http://api.test/api/v1/runs/estimate",
+    );
+    expect(getEstimateUrl("http://api.test/api/v1/runs/")).toBe(
+      "http://api.test/api/v1/runs/estimate",
+    );
+    expect(getEstimateUrl("http://api.test/api/v1/runs?debug=1")).toBe(
+      "http://api.test/api/v1/runs/estimate",
+    );
+    expect(getEstimateUrl("/api/v1/runs")).toBe("/api/v1/runs/estimate");
+    expect(getEstimateUrl("   ")).toBeUndefined();
+  });
+});
+
+describe("activateDiagnosticBlock", () => {
+  const blocks = [
+    {
+      id: "feeder",
+      column: 0,
+      row: 0,
+      config: { name: "Metal source", enabled: true, capacityPerMinute: 60, parts: [] },
+    },
+    {
+      id: "cutter",
+      column: 1,
+      row: 0,
+      config: { name: "Cutter", enabled: true, capacityPerMinute: 60, parts: [] },
+    },
+  ];
+
+  it("selects the structured blockId target first", () => {
+    const onSelectBlock = vi.fn();
+    expect(
+      activateDiagnosticBlock(
+        { message: "invalid quantity", blockId: "cutter" },
+        blocks,
+        onSelectBlock,
+      ),
+    ).toBe(true);
+    expect(onSelectBlock).toHaveBeenCalledWith("cutter");
+  });
+
+  it("falls back to the U7 unique name match and reports misses", () => {
+    const onSelectBlock = vi.fn();
+    expect(
+      activateDiagnosticBlock(
+        { message: "Metal source has no outgoing wire" },
+        blocks,
+        onSelectBlock,
+      ),
+    ).toBe(true);
+    expect(onSelectBlock).toHaveBeenCalledWith("feeder");
+
+    expect(
+      activateDiagnosticBlock({ message: "nowhere" }, blocks, onSelectBlock),
+    ).toBe(false);
+    expect(onSelectBlock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("createRunEstimateController", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const readyBody = {
+    estimatedBytes: 4 * 1024 * 1024,
+    budgetBytes: 16 * 1024 * 1024,
+  };
+
+  function estimateFetch(
+    handler: (init?: RequestInit) => Promise<Response> = async () =>
+      jsonResponse(readyBody),
+  ) {
+    return vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) => handler(init),
+    ) as unknown as typeof fetch & { mock: { calls: unknown[][] } };
+  }
+
+  it("debounces model changes into one estimate request", async () => {
+    vi.useFakeTimers();
+    const fetchFn = estimateFetch();
+    const controller = createRunEstimateController({
+      fetchFn,
+      runEndpoint: "/api/v1/runs",
+      debounceMs: 100,
+    });
+
+    controller.schedule(runRequest);
+    await vi.advanceTimersByTimeAsync(50);
+    controller.schedule(runRequest);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(fetchFn.mock.calls).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchFn.mock.calls).toHaveLength(1);
+    expect(String(fetchFn.mock.calls[0][0])).toBe("/api/v1/runs/estimate");
+    expect(controller.getState()).toEqual({ status: "ready", ...readyBody });
+  });
+
+  it("issues no estimate after unmount and aborts a newer call's request", async () => {
+    vi.useFakeTimers();
+    const fetchFn = estimateFetch();
+    const unmounted = createRunEstimateController({
+      fetchFn,
+      runEndpoint: "/api/v1/runs",
+      debounceMs: 100,
+    });
+    unmounted.schedule(runRequest);
+    unmounted.dispose();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(fetchFn.mock.calls).toHaveLength(0);
+
+    const signals: AbortSignal[] = [];
+    const hangingFetch = estimateFetch(
+      (init) =>
+        new Promise<Response>(() => {
+          if (init?.signal) {
+            signals.push(init.signal);
+          }
+        }),
+    );
+    const controller = createRunEstimateController({
+      fetchFn: hangingFetch,
+      runEndpoint: "/api/v1/runs",
+    });
+    controller.refresh(runRequest);
+    expect(controller.getState()).toEqual({ status: "loading" });
+    controller.refresh(runRequest);
+    expect(signals).toHaveLength(2);
+    expect(signals[0].aborted).toBe(true);
+    expect(signals[1].aborted).toBe(false);
+    controller.dispose();
+    expect(signals[1].aborted).toBe(true);
+  });
+
+  it("degrades to unavailable without blocking when the endpoint fails", async () => {
+    vi.useFakeTimers();
+    const fetchFn = estimateFetch(async () => jsonResponse({ error: "nope" }, 404));
+    const states: string[] = [];
+    const controller = createRunEstimateController({
+      fetchFn,
+      runEndpoint: "/api/v1/runs",
+      onState: (state) => states.push(state.status),
+    });
+    controller.refresh(runRequest);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getState()).toEqual({ status: "unavailable" });
+    expect(states).toEqual(["loading", "unavailable"]);
   });
 });

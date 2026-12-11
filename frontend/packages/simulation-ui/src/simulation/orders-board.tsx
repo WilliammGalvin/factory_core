@@ -1,9 +1,17 @@
 "use client";
 
-import type { FactoryResults, OrderStatus } from "@orbit/sim-view";
+import {
+  preferRunKpis,
+  preferUtilization,
+  type FactoryResults,
+  type OrderStatus,
+  type RunSummaryPayload,
+} from "@orbit/sim-view";
 
 export interface ResultsBoardProps {
   results: FactoryResults;
+  /** Trailing backend KPI summary (U8); absent for demo and pre-U8 streams. */
+  summary?: RunSummaryPayload | null;
 }
 
 const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
@@ -106,15 +114,17 @@ function OrdersTable({ results }: { results: FactoryResults }) {
   );
 }
 
-export function ResultsBoard({ results }: ResultsBoardProps) {
-  const { orderTotals, scrap, stockOuts, utilization, pushProduction } =
-    results;
+export function ResultsBoard({ results, summary }: ResultsBoardProps) {
+  const { orderTotals, scrap, stockOuts, pushProduction } = results;
+  const kpis = preferRunKpis(results, summary);
+  const backend = kpis.source === "backend";
+  const utilizationRows = preferUtilization(results, summary);
   return (
     <div className="space-y-6">
       <section aria-labelledby="results-orders-title">
         <SectionHeading
           id="results-orders-title"
-          detail={`${orderTotals.completed} completed · ${orderTotals.late} late · ${orderTotals.open} open · ${orderTotals.pending} pending · ${orderTotals.cancelled} cancelled`}
+          detail={`${kpis.ordersCompleted} completed · ${kpis.ordersLate} late · ${orderTotals.open} open · ${orderTotals.pending} pending · ${orderTotals.cancelled} cancelled${backend ? " · backend-computed" : ""}`}
         >
           Orders
         </SectionHeading>
@@ -177,11 +187,15 @@ export function ResultsBoard({ results }: ResultsBoardProps) {
       <section aria-labelledby="results-utilization-title">
         <SectionHeading
           id="results-utilization-title"
-          detail="Share of day-end snapshot days per status"
+          detail={
+            backend
+              ? "Backend-computed utilization/downtime; off-shift/idle are snapshot-sampled"
+              : "Share of day-end snapshot days per status"
+          }
         >
           Resource utilization
         </SectionHeading>
-        {utilization.length === 0 ? (
+        {utilizationRows.length === 0 ? (
           <EmptyNote>
             No day snapshots in this run, so utilization cannot be sampled.
           </EmptyNote>
@@ -191,14 +205,21 @@ export function ResultsBoard({ results }: ResultsBoardProps) {
               <thead>
                 <tr className="border-b border-[var(--sim-panel-border)] text-[10px] uppercase tracking-wide text-[var(--sim-text-muted)]">
                   <th scope="col" className="px-2 py-1.5 font-semibold">Resource</th>
-                  <th scope="col" className="px-2 py-1.5 text-right font-semibold">Busy</th>
-                  <th scope="col" className="px-2 py-1.5 text-right font-semibold">Down</th>
+                  <th scope="col" className="px-2 py-1.5 text-right font-semibold">
+                    {backend ? "Utilization" : "Busy"}
+                  </th>
+                  <th scope="col" className="px-2 py-1.5 text-right font-semibold">
+                    {backend ? "Downtime" : "Down"}
+                  </th>
+                  {backend && (
+                    <th scope="col" className="px-2 py-1.5 text-right font-semibold">Jobs</th>
+                  )}
                   <th scope="col" className="px-2 py-1.5 text-right font-semibold">Off shift</th>
                   <th scope="col" className="px-2 py-1.5 text-right font-semibold">Idle</th>
                 </tr>
               </thead>
               <tbody>
-                {utilization.map((entry) => (
+                {utilizationRows.map((entry) => (
                   <tr
                     key={entry.resource}
                     className="border-b border-[var(--sim-panel-border-soft)] text-[var(--sim-text-secondary)] last:border-b-0"
@@ -207,16 +228,25 @@ export function ResultsBoard({ results }: ResultsBoardProps) {
                       {entry.resource}
                     </th>
                     <td className="px-2 py-1.5 text-right font-mono">
-                      {formatPercent(entry.busyFraction * 100)}
+                      {formatPercent(entry.utilization * 100)}
                     </td>
                     <td className="px-2 py-1.5 text-right font-mono">
-                      {formatPercent(entry.downFraction * 100)}
+                      {formatPercent(entry.downtimeFraction * 100)}
+                    </td>
+                    {backend && (
+                      <td className="px-2 py-1.5 text-right font-mono">
+                        {entry.jobsProcessed ?? "—"}
+                      </td>
+                    )}
+                    <td className="px-2 py-1.5 text-right font-mono">
+                      {entry.offShiftFraction === undefined
+                        ? "—"
+                        : formatPercent(entry.offShiftFraction * 100)}
                     </td>
                     <td className="px-2 py-1.5 text-right font-mono">
-                      {formatPercent(entry.offShiftFraction * 100)}
-                    </td>
-                    <td className="px-2 py-1.5 text-right font-mono">
-                      {formatPercent(entry.idleFraction * 100)}
+                      {entry.idleFraction === undefined
+                        ? "—"
+                        : formatPercent(entry.idleFraction * 100)}
                     </td>
                   </tr>
                 ))}
@@ -225,7 +255,9 @@ export function ResultsBoard({ results }: ResultsBoardProps) {
           </div>
         )}
         <p className="mt-2 text-[11px] text-[var(--sim-text-muted)]">
-          Utilization is day-end snapshot sampling, not intraday busy time.
+          {backend
+            ? "Utilization and downtime are backend-computed over the post-warmup window; off-shift/idle remain day-end snapshot sampling."
+            : "Utilization is day-end snapshot sampling, not intraday busy time."}
         </p>
       </section>
 
@@ -257,6 +289,97 @@ export function ResultsBoard({ results }: ResultsBoardProps) {
           </ul>
         )}
       </section>
+
+      {backend && (
+        <section aria-labelledby="results-backend-kpis-title">
+          <SectionHeading
+            id="results-backend-kpis-title"
+            detail={`Window days ${kpis.windowStart ?? 0}–${kpis.windowEnd ?? 0} · mean WIP ${kpis.meanWip?.toFixed(1) ?? "—"} · ${kpis.stockoutEvents} stock-out event${kpis.stockoutEvents === 1 ? "" : "s"}`}
+          >
+            Backend-computed KPIs
+          </SectionHeading>
+          {kpis.products.length === 0 ? (
+            <EmptyNote>No product KPIs in the backend summary.</EmptyNote>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[32rem] border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--sim-panel-border)] text-[10px] uppercase tracking-wide text-[var(--sim-text-muted)]">
+                    <th scope="col" className="px-2 py-1.5 font-semibold">Product</th>
+                    <th scope="col" className="px-2 py-1.5 text-right font-semibold">Completed</th>
+                    <th scope="col" className="px-2 py-1.5 text-right font-semibold">Throughput/tick</th>
+                    <th scope="col" className="px-2 py-1.5 text-right font-semibold">Mean cycle</th>
+                    <th scope="col" className="px-2 py-1.5 text-right font-semibold">P95 cycle</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {kpis.products.map((entry) => (
+                    <tr
+                      key={entry.product}
+                      className="border-b border-[var(--sim-panel-border-soft)] text-[var(--sim-text-secondary)] last:border-b-0"
+                    >
+                      <th scope="row" className="px-2 py-1.5 font-mono font-medium text-[var(--sim-text-primary)]">
+                        {entry.product}
+                      </th>
+                      <td className="px-2 py-1.5 text-right font-mono">{entry.completed}</td>
+                      <td className="px-2 py-1.5 text-right font-mono">{entry.throughputPerTick.toFixed(2)}</td>
+                      <td className="px-2 py-1.5 text-right font-mono">{entry.meanCycleTime.toFixed(1)}</td>
+                      <td className="px-2 py-1.5 text-right font-mono">{entry.p95CycleTime.toFixed(1)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <h4 className="mb-2 mt-4 text-xs font-semibold uppercase tracking-wide text-[var(--sim-text-muted)]">
+            Buffer levels (whole window)
+          </h4>
+          {kpis.buffers.length === 0 ? (
+            <EmptyNote>No buffer KPIs in the backend summary.</EmptyNote>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[24rem] border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--sim-panel-border)] text-[10px] uppercase tracking-wide text-[var(--sim-text-muted)]">
+                    <th scope="col" className="px-2 py-1.5 font-semibold">Buffer</th>
+                    <th scope="col" className="px-2 py-1.5 text-right font-semibold">Mean level</th>
+                    <th scope="col" className="px-2 py-1.5 text-right font-semibold">Max level</th>
+                    <th scope="col" className="px-2 py-1.5 text-right font-semibold">Mean wait</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {kpis.buffers.map((entry) => (
+                    <tr
+                      key={entry.buffer}
+                      className="border-b border-[var(--sim-panel-border-soft)] text-[var(--sim-text-secondary)] last:border-b-0"
+                    >
+                      <th scope="row" className="px-2 py-1.5 font-mono font-medium text-[var(--sim-text-primary)]">
+                        {entry.buffer}
+                      </th>
+                      <td className="px-2 py-1.5 text-right font-mono">{entry.meanLevel.toFixed(1)}</td>
+                      <td className="px-2 py-1.5 text-right font-mono">{entry.maxLevel}</td>
+                      <td className="px-2 py-1.5 text-right font-mono">{entry.meanWait.toFixed(1)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {backend && kpis.meta && (
+        <footer className="border-t border-[var(--sim-panel-border-soft)] pt-2 text-[10px] text-[var(--sim-text-muted)]">
+          <p className="break-words font-mono">
+            seed {kpis.meta.seed} · horizon {kpis.meta.horizonDays}d · warmup{" "}
+            {kpis.meta.warmupDays}d · {kpis.meta.eventsProcessed} events · model{" "}
+            <span title={kpis.meta.modelHash}>{kpis.meta.modelHash.slice(0, 8)}</span>{" "}
+            · scenario{" "}
+            <span title={kpis.meta.scenarioHash}>{kpis.meta.scenarioHash.slice(0, 8)}</span>{" "}
+            · {kpis.meta.libraryVersion}
+          </p>
+        </footer>
+      )}
     </div>
   );
 }
