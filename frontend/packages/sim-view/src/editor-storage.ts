@@ -1,5 +1,7 @@
 import { GRID_CELLS_PER_AXIS } from "./grid";
 import {
+  formatScheduleErrors,
+  getScheduleErrors,
   isFactoryPartValid,
   isScheduleValid,
   type BlockTemplate,
@@ -246,6 +248,60 @@ export function parseSchematicModel(value: unknown): SimulationModel | undefined
   return { blocks, wires };
 }
 
+export type DesignEnvelopeParseResult =
+  | { ok: true; model: SimulationModel }
+  | { ok: false; reason: string };
+
+/**
+ * Parses the run-request-shaped design file written by Export JSON:
+ * `{schematic}` or `{schematic, scenario}`. Returns `undefined` when the
+ * value is not an envelope (callers fall back to editor storage and bare
+ * schematic parsing). A present-but-invalid scenario rejects the whole file
+ * with a field-specific reason so import never applies a partial design.
+ */
+export function parseDesignEnvelope(
+  value: unknown,
+): DesignEnvelopeParseResult | undefined {
+  if (
+    !isRecord(value) ||
+    !isRecord(value.schematic) ||
+    (value.scenario !== undefined && !isRecord(value.scenario))
+  ) {
+    return undefined;
+  }
+  if (!hasOnlyKeys(value, ["schematic", "scenario"])) {
+    return {
+      ok: false,
+      reason:
+        "Design files may only contain the schematic and its optional scenario.",
+    };
+  }
+  const model = parseSchematicModel(value.schematic);
+  if (!model) {
+    return { ok: false, reason: "The schematic in this file is invalid." };
+  }
+  if (value.scenario === undefined) {
+    return { ok: true, model };
+  }
+  const blockIds = new Set(model.blocks.map((block) => block.id));
+  const errors = getScheduleErrors(value.scenario, blockIds);
+  if (errors.length > 0) {
+    return {
+      ok: false,
+      reason: formatScheduleErrors(errors),
+    };
+  }
+  return {
+    ok: true,
+    model: {
+      ...model,
+      schedule: normalizeSchedule(
+        value.scenario as unknown as SimulationSchedule,
+      ),
+    },
+  };
+}
+
 function isValidBlock(value: unknown): value is SimulationBlock {
   return (
     isRecord(value) &&
@@ -336,4 +392,11 @@ function normalizeSchedule(schedule: SimulationSchedule): SimulationSchedule {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasOnlyKeys(
+  record: Record<string, unknown>,
+  keys: readonly string[],
+): boolean {
+  return Object.keys(record).every((key) => keys.includes(key));
 }

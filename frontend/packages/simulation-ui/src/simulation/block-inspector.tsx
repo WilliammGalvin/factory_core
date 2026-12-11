@@ -24,7 +24,7 @@ import {
 import {
   STATUS_PRESENTATION,
   createFactoryPart,
-  isScheduleValid,
+  getScheduleErrors,
   partTypeForBlockKind,
 } from "@orbit/sim-view";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
@@ -185,6 +185,8 @@ export function BlockInspector({
 }: BlockInspectorProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [newPeriodDays, setNewPeriodDays] = useState(7);
+  const [periodDraft, setPeriodDraft] = useState("7");
+  const [periodError, setPeriodError] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState(block?.config.name ?? "");
   const [nameError, setNameError] = useState<string | null>(null);
   const [capacityDraft, setCapacityDraft] = useState(
@@ -248,7 +250,14 @@ export function BlockInspector({
     setPositionError(null);
     setKindError(null);
     setKindChoice(null);
+    setPeriodError(null);
   }, [block?.id]);
+
+  useEffect(() => {
+    setPeriodDraft(
+      calendar ? String(calendar.periodDays) : String(newPeriodDays),
+    );
+  }, [block?.id, calendar?.periodDays, newPeriodDays]);
 
   // Keep drafts in step with external changes (undo, template apply) while
   // still letting an invalid draft remain visible until the user fixes it.
@@ -357,10 +366,49 @@ export function BlockInspector({
           ? "var(--sim-status-off-shift)"
           : "var(--sim-status-idle)";
 
+  const calendarErrors =
+    calendar && block
+      ? getScheduleErrors(
+          { orders: [], calendars: [calendar] },
+          [block.id],
+        )
+      : [];
   const calendarError =
-    calendar && block && !isScheduleValid({ orders: [], calendars: [calendar] }, [block.id])
-      ? "Working days are invalid: period must be at least 1 and each window must satisfy 0 <= start day < end day <= period days. Saving and running are blocked until fixed in Settings."
+    calendarErrors.length > 0
+      ? `Working days are invalid: ${Array.from(
+          new Set(calendarErrors.map((error) => error.message)),
+        ).join(" ")} Fix these values before saving or running.`
       : null;
+
+  /**
+   * Period edits stay text-backed and only commit a whole number >= 1.
+   * Lowering the period below an existing window's end is still committed
+   * so the validator can explain the mismatch inline (the sim-view
+   * validator remains the single source of truth).
+   */
+  function commitPeriod(raw: string) {
+    setPeriodDraft(raw);
+    const text = raw.trim();
+    if (text.length === 0) {
+      setPeriodError(null);
+      return;
+    }
+    const value = Number(text);
+    if (!/^-?\d+$/.test(text) || !Number.isSafeInteger(value) || value < 1) {
+      setPeriodError(
+        "Period days must be a whole number of at least 1; the last valid period is kept.",
+      );
+      return;
+    }
+    setPeriodError(null);
+    if (calendar) {
+      if (calendar.periodDays !== value) {
+        onCalendarChange?.({ ...calendar, periodDays: value });
+      }
+    } else {
+      setNewPeriodDays(value);
+    }
+  }
 
   function commitWindows(windows: ScheduleCalendarWindow[]) {
     if (!block) {
@@ -830,25 +878,22 @@ export function BlockInspector({
                   Period days
                   <input
                     aria-label="Calendar period days"
-                    type="number"
-                    min="1"
-                    step="1"
-                    value={calendar ? calendar.periodDays : newPeriodDays}
+                    type="text"
+                    inputMode="numeric"
+                    value={periodDraft}
                     disabled={!editable}
-                    onChange={(event) => {
-                      const value = Number(event.target.value);
-                      if (calendar) {
-                        onCalendarChange?.({
-                          ...calendar,
-                          periodDays: value,
-                        });
-                      } else {
-                        setNewPeriodDays(value);
-                      }
-                    }}
+                    onChange={(event) => commitPeriod(event.target.value)}
                     className="mt-1.5 block h-9 w-full rounded-md border border-[var(--sim-panel-border)] px-2.5 text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
                   />
                 </label>
+                {periodError && (
+                  <p
+                    role="alert"
+                    className="mt-1 text-xs text-[var(--sim-status-error-text)]"
+                  >
+                    {periodError}
+                  </p>
+                )}
                 {(calendar?.windows ?? []).map((window, index) => (
                   <div
                     key={index}
@@ -863,11 +908,16 @@ export function BlockInspector({
                         step="1"
                         value={window.startDay}
                         disabled={!editable}
-                        onChange={(event) =>
-                          updateWindow(index, {
-                            startDay: Number(event.target.value),
-                          })
-                        }
+                        onChange={(event) => {
+                          const raw = event.target.value;
+                          if (raw.trim().length === 0) {
+                            return;
+                          }
+                          const value = Number(raw);
+                          if (Number.isSafeInteger(value)) {
+                            updateWindow(index, { startDay: value });
+                          }
+                        }}
                         className="mt-1 block h-8 w-full rounded-md border border-[var(--sim-panel-border)] px-2 text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
                       />
                     </label>
@@ -880,11 +930,16 @@ export function BlockInspector({
                         step="1"
                         value={window.endDay}
                         disabled={!editable}
-                        onChange={(event) =>
-                          updateWindow(index, {
-                            endDay: Number(event.target.value),
-                          })
-                        }
+                        onChange={(event) => {
+                          const raw = event.target.value;
+                          if (raw.trim().length === 0) {
+                            return;
+                          }
+                          const value = Number(raw);
+                          if (Number.isSafeInteger(value)) {
+                            updateWindow(index, { endDay: value });
+                          }
+                        }}
                         className="mt-1 block h-8 w-full rounded-md border border-[var(--sim-panel-border)] px-2 text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)] disabled:bg-[var(--sim-surface-bg)] disabled:text-[var(--sim-text-muted)]"
                       />
                     </label>

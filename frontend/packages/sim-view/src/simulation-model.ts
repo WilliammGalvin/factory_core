@@ -136,27 +136,54 @@ export function isFactoryPartValid(value: unknown): value is FactoryPart {
 const DEFAULT_HORIZON_DAYS = 365;
 
 /**
- * Validates an optional run scenario against the same bounds the Go API
- * and CLI enforce (KTD9): every top-level field is optional and absent
- * fields take defaults (horizonDays 365, warmupDays 0, seed 1), so
- * warmupDays and order releaseDays are checked against the effective
- * horizon. Unknown keys at any level are rejected. When `blockIds` is
- * given, every calendar blockId must reference a known block.
+ * One field-specific schedule problem. `field` is a dotted path rooted at
+ * the schedule object (`horizonDays`, `orders.0.item`,
+ * `calendars.block-1.windows.0`) so surfaces can place the message next to
+ * the input that caused it.
  */
-export function isScheduleValid(
+export interface ScheduleFieldError {
+  field: string;
+  message: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasOnlyKeys(record: Record<string, unknown>, keys: string[]): boolean {
+  return Object.keys(record).every((key) => keys.includes(key));
+}
+
+function isSafeInteger(field: unknown): field is number {
+  return typeof field === "number" && Number.isSafeInteger(field);
+}
+
+function isNonEmptyString(field: unknown): field is string {
+  return typeof field === "string" && field.trim().length > 0;
+}
+
+/**
+ * Structured schedule validation, sharing the same bounds as the Go API
+ * and CLI (KTD9): every top-level field is optional and absent fields take
+ * defaults (horizonDays 365, warmupDays 0, seed 1), so warmupDays and order
+ * releaseDays are checked against the effective horizon. Unknown keys at
+ * any level are rejected. When `blockIds` is given, every calendar blockId
+ * must reference a known block.
+ */
+export function getScheduleErrors(
   value: unknown,
   blockIds?: ReadonlySet<string> | readonly string[],
-): value is SimulationSchedule {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
+): ScheduleFieldError[] {
+  const errors: ScheduleFieldError[] = [];
+  if (!isRecord(value)) {
+    return [
+      {
+        field: "",
+        message: "The simulation schedule must be an object.",
+      },
+    ];
   }
-  const schedule = value as Record<string, unknown>;
-  const hasOnlyKeys = (record: Record<string, unknown>, keys: string[]) =>
-    Object.keys(record).every((key) => keys.includes(key));
-  const safeInteger = (field: unknown): field is number =>
-    typeof field === "number" && Number.isSafeInteger(field);
-  const nonEmptyString = (field: unknown) =>
-    typeof field === "string" && field.trim().length > 0;
+  const schedule = value;
 
   if (
     !hasOnlyKeys(schedule, [
@@ -167,143 +194,318 @@ export function isScheduleValid(
       "calendars",
     ])
   ) {
-    return false;
+    errors.push({
+      field: "",
+      message:
+        "The simulation schedule contains an unsupported field; use horizon days, warmup days, seed, orders, and calendars.",
+    });
   }
 
   let horizonDays = DEFAULT_HORIZON_DAYS;
   const horizonRaw = schedule.horizonDays;
   if (horizonRaw !== undefined) {
-    if (!safeInteger(horizonRaw) || horizonRaw < 1) {
-      return false;
+    if (!isSafeInteger(horizonRaw) || horizonRaw < 1) {
+      errors.push({
+        field: "horizonDays",
+        message:
+          "Horizon days must be a whole number of at least 1 (or blank for the 365-day default).",
+      });
+    } else {
+      horizonDays = horizonRaw;
     }
-    horizonDays = horizonRaw;
   }
-  let warmupDays = 0;
   const warmupRaw = schedule.warmupDays;
   if (warmupRaw !== undefined) {
-    if (!safeInteger(warmupRaw)) {
-      return false;
+    if (!isSafeInteger(warmupRaw) || warmupRaw < 0) {
+      errors.push({
+        field: "warmupDays",
+        message:
+          "Warmup days must be a whole number of at least 0 (or blank for the default).",
+      });
+    } else if (warmupRaw >= horizonDays) {
+      errors.push({
+        field: "warmupDays",
+        message: `Warmup days must be less than the horizon (${horizonDays} days).`,
+      });
     }
-    warmupDays = warmupRaw;
   }
-  if (warmupDays < 0 || warmupDays >= horizonDays) {
-    return false;
-  }
-  const seedRaw = schedule.seed;
-  if (seedRaw !== undefined) {
-    if (!safeInteger(seedRaw) || seedRaw < 0) {
-      return false;
-    }
+  if (
+    schedule.seed !== undefined &&
+    (!isSafeInteger(schedule.seed) || schedule.seed < 0)
+  ) {
+    errors.push({
+      field: "seed",
+      message:
+        "Seed must be a non-negative whole number (or blank for the default).",
+    });
   }
 
   if (schedule.orders !== undefined) {
     if (!Array.isArray(schedule.orders)) {
-      return false;
-    }
-    const orderIds = new Set<string>();
-    for (const rawOrder of schedule.orders) {
-      if (
-        typeof rawOrder !== "object" ||
-        rawOrder === null ||
-        Array.isArray(rawOrder)
-      ) {
-        return false;
-      }
-      const order = rawOrder as Record<string, unknown>;
-      const quantity = order.quantity;
-      const releaseDay = order.releaseDay;
-      const dueDay = order.dueDay;
-      const priority = order.priority;
-      if (
-        !hasOnlyKeys(order, [
-          "id",
-          "item",
-          "quantity",
-          "releaseDay",
-          "dueDay",
-          "priority",
-        ]) ||
-        !nonEmptyString(order.id) ||
-        orderIds.has(order.id as string) ||
-        !nonEmptyString(order.item) ||
-        !safeInteger(quantity) ||
-        quantity < 1 ||
-        !safeInteger(releaseDay) ||
-        releaseDay < 0 ||
-        releaseDay >= horizonDays ||
-        (dueDay !== undefined &&
-          (!safeInteger(dueDay) || dueDay < releaseDay)) ||
-        (priority !== undefined && !safeInteger(priority))
-      ) {
-        return false;
-      }
-      orderIds.add(order.id as string);
+      errors.push({
+        field: "orders",
+        message: "Orders must be a list.",
+      });
+    } else {
+      const orderIds = new Set<string>();
+      schedule.orders.forEach((rawOrder, index) => {
+        if (!isRecord(rawOrder)) {
+          errors.push({
+            field: `orders.${index}`,
+            message: `Order ${index + 1} must be an order object.`,
+          });
+          return;
+        }
+        const order = rawOrder;
+        const label = isNonEmptyString(order.id)
+          ? `"${order.id}"`
+          : `#${index + 1}`;
+        if (
+          !hasOnlyKeys(order, [
+            "id",
+            "item",
+            "quantity",
+            "releaseDay",
+            "dueDay",
+            "priority",
+          ])
+        ) {
+          errors.push({
+            field: `orders.${index}`,
+            message: `Order ${label} contains an unsupported field.`,
+          });
+        }
+        if (!isNonEmptyString(order.id)) {
+          errors.push({
+            field: `orders.${index}.id`,
+            message: `Order ${label} needs a non-empty id.`,
+          });
+        } else if (orderIds.has(order.id)) {
+          errors.push({
+            field: `orders.${index}.id`,
+            message: `Order id "${order.id}" is used more than once.`,
+          });
+        } else {
+          orderIds.add(order.id);
+        }
+        if (!isNonEmptyString(order.item)) {
+          errors.push({
+            field: `orders.${index}.item`,
+            message: `Order ${label} needs a non-empty item.`,
+          });
+        }
+        if (!isSafeInteger(order.quantity) || order.quantity < 1) {
+          errors.push({
+            field: `orders.${index}.quantity`,
+            message: `Order ${label} quantity must be a whole number of at least 1.`,
+          });
+        }
+        if (
+          !isSafeInteger(order.releaseDay) ||
+          order.releaseDay < 0 ||
+          order.releaseDay >= horizonDays
+        ) {
+          errors.push({
+            field: `orders.${index}.releaseDay`,
+            message: `Order ${label} release day must be a whole number between 0 and ${horizonDays - 1}.`,
+          });
+        }
+        if (
+          order.dueDay !== undefined &&
+          (!isSafeInteger(order.dueDay) ||
+            !isSafeInteger(order.releaseDay) ||
+            order.dueDay < order.releaseDay)
+        ) {
+          errors.push({
+            field: `orders.${index}.dueDay`,
+            message: `Order ${label} due day must be a whole number on or after its release day.`,
+          });
+        }
+        if (order.priority !== undefined && !isSafeInteger(order.priority)) {
+          errors.push({
+            field: `orders.${index}.priority`,
+            message: `Order ${label} priority must be a whole number.`,
+          });
+        }
+      });
     }
   }
 
   if (schedule.calendars !== undefined) {
     if (!Array.isArray(schedule.calendars)) {
-      return false;
-    }
-    const knownBlockIds =
-      blockIds === undefined
-        ? undefined
-        : blockIds instanceof Set
-          ? blockIds
-          : new Set(blockIds);
-    const calendarBlockIds = new Set<string>();
-    for (const rawCalendar of schedule.calendars) {
-      if (
-        typeof rawCalendar !== "object" ||
-        rawCalendar === null ||
-        Array.isArray(rawCalendar)
-      ) {
-        return false;
-      }
-      const calendar = rawCalendar as Record<string, unknown>;
-      const periodDays = calendar.periodDays;
-      if (
-        !hasOnlyKeys(calendar, ["blockId", "periodDays", "windows"]) ||
-        calendar.blockId === undefined ||
-        periodDays === undefined ||
-        calendar.windows === undefined ||
-        !nonEmptyString(calendar.blockId) ||
-        (knownBlockIds !== undefined &&
-          !knownBlockIds.has(calendar.blockId as string)) ||
-        calendarBlockIds.has(calendar.blockId as string) ||
-        !safeInteger(periodDays) ||
-        periodDays < 1 ||
-        !Array.isArray(calendar.windows)
-      ) {
-        return false;
-      }
-      calendarBlockIds.add(calendar.blockId as string);
-      for (const rawWindow of calendar.windows) {
-        if (
-          typeof rawWindow !== "object" ||
-          rawWindow === null ||
-          Array.isArray(rawWindow)
-        ) {
-          return false;
+      errors.push({
+        field: "calendars",
+        message: "Working-days calendars must be a list.",
+      });
+    } else {
+      const knownBlockIds =
+        blockIds === undefined
+          ? undefined
+          : blockIds instanceof Set
+            ? blockIds
+            : new Set(blockIds);
+      const calendarBlockIds = new Set<string>();
+      schedule.calendars.forEach((rawCalendar, index) => {
+        if (!isRecord(rawCalendar)) {
+          errors.push({
+            field: `calendars.${index}`,
+            message: `Calendar ${index + 1} must be a calendar object.`,
+          });
+          return;
         }
-        const window = rawWindow as Record<string, unknown>;
-        const startDay = window.startDay;
-        const endDay = window.endDay;
+        const calendar = rawCalendar;
+        const blockId = isNonEmptyString(calendar.blockId)
+          ? calendar.blockId
+          : undefined;
+        const label = blockId ? `block "${blockId}"` : `calendar ${index + 1}`;
         if (
-          !hasOnlyKeys(window, ["startDay", "endDay"]) ||
-          !safeInteger(startDay) ||
-          !safeInteger(endDay) ||
-          startDay < 0 ||
-          startDay >= endDay ||
-          endDay > periodDays
+          !hasOnlyKeys(calendar, ["blockId", "periodDays", "windows"])
         ) {
-          return false;
+          errors.push({
+            field: `calendars.${index}`,
+            message: `The calendar for ${label} contains an unsupported field.`,
+          });
         }
-      }
+        if (!blockId) {
+          errors.push({
+            field: `calendars.${index}.blockId`,
+            message: "A working-days calendar is missing its block id.",
+          });
+        } else if (calendarBlockIds.has(blockId)) {
+          errors.push({
+            field: `calendars.${index}.blockId`,
+            message: `Block "${blockId}" has more than one working-days calendar.`,
+          });
+        } else {
+          calendarBlockIds.add(blockId);
+          if (knownBlockIds !== undefined && !knownBlockIds.has(blockId)) {
+            errors.push({
+              field: `calendars.${index}.blockId`,
+              message: `The working-days calendar references block "${blockId}", which is not on the grid.`,
+            });
+          }
+        }
+
+        if (!isSafeInteger(calendar.periodDays) || calendar.periodDays < 1) {
+          errors.push({
+            field: `calendars.${index}.periodDays`,
+            message: `The calendar for ${label} needs a whole-number period of at least 1 day.`,
+          });
+        }
+        if (!Array.isArray(calendar.windows)) {
+          errors.push({
+            field: `calendars.${index}.windows`,
+            message: `The calendar for ${label} must list its windows (an empty list means no working days).`,
+          });
+          return;
+        }
+        const periodDays = isSafeInteger(calendar.periodDays)
+          ? calendar.periodDays
+          : undefined;
+        calendar.windows.forEach((rawWindow, windowIndex) => {
+          if (!isRecord(rawWindow)) {
+            errors.push({
+              field: `calendars.${index}.windows.${windowIndex}`,
+              message: `The calendar for ${label} window ${windowIndex + 1} must be a window object.`,
+            });
+            return;
+          }
+          const window = rawWindow;
+          const startDay = window.startDay;
+          const endDay = window.endDay;
+          if (!hasOnlyKeys(window, ["startDay", "endDay"])) {
+            errors.push({
+              field: `calendars.${index}.windows.${windowIndex}`,
+              message: `The calendar for ${label} window ${windowIndex + 1} contains an unsupported field.`,
+            });
+          }
+          if (
+            !isSafeInteger(startDay) ||
+            !isSafeInteger(endDay) ||
+            startDay < 0 ||
+            startDay >= endDay ||
+            (periodDays !== undefined && endDay > periodDays)
+          ) {
+            errors.push({
+              field: `calendars.${index}.windows.${windowIndex}`,
+              message:
+                periodDays !== undefined
+                  ? `The calendar for ${label} window ${windowIndex + 1} must satisfy 0 <= start day < end day <= period (${periodDays} days).`
+                  : `The calendar for ${label} window ${windowIndex + 1} must satisfy 0 <= start day < end day.`,
+            });
+          }
+        });
+      });
     }
   }
 
-  return true;
+  return errors;
+}
+
+/**
+ * Boolean compatibility wrapper around {@link getScheduleErrors}; existing
+ * callers and tests keep using the type predicate.
+ */
+export function isScheduleValid(
+  value: unknown,
+  blockIds?: ReadonlySet<string> | readonly string[],
+): value is SimulationSchedule {
+  return getScheduleErrors(value, blockIds).length === 0;
+}
+
+/** Formats structured schedule errors for the save/run preflight banner. */
+export function formatScheduleErrors(
+  errors: readonly ScheduleFieldError[],
+): string {
+  if (errors.length === 0) {
+    return "Simulation schedule is valid.";
+  }
+  const messages = Array.from(
+    new Set(errors.map((error) => error.message)),
+  );
+  return `Simulation schedule is invalid: ${messages.join(" ")}`;
+}
+
+/**
+ * Text-backed numeric schedule field parsing shared by the schedule surface
+ * and its tests: blank means "omit the field and use the backend default"
+ * (never `Number("") === 0`). Invalid text and out-of-range integers return
+ * a field error instead of a number.
+ */
+export function parseScheduleNumberField(
+  field: "horizonDays" | "warmupDays" | "seed",
+  raw: string,
+): { value: number | undefined; error: string | null } {
+  const text = raw.trim();
+  if (text.length === 0) {
+    return { value: undefined, error: null };
+  }
+  const value = Number(text);
+  if (!/^-?\d+$/.test(text) || !Number.isSafeInteger(value)) {
+    const label =
+      field === "horizonDays"
+        ? "Horizon days"
+        : field === "warmupDays"
+          ? "Warmup days"
+          : "Seed";
+    return {
+      value: undefined,
+      error: `${label} must be a whole number, or blank to use the default.`,
+    };
+  }
+  if (field === "horizonDays" && value < 1) {
+    return {
+      value: undefined,
+      error: "Horizon days must be at least 1, or blank for the default.",
+    };
+  }
+  if ((field === "warmupDays" || field === "seed") && value < 0) {
+    return {
+      value: undefined,
+      error: `${field === "warmupDays" ? "Warmup days" : "Seed"} must be 0 or more, or blank for the default.`,
+    };
+  }
+  return { value, error: null };
 }
 
 export interface SimulationWire {
@@ -345,6 +547,218 @@ export interface SimulationModel {
   blocks: SimulationBlock[];
   wires: SimulationWire[];
   schedule?: SimulationSchedule;
+}
+
+export function createEmptySchedule(): SimulationSchedule {
+  return { orders: [], calendars: [] };
+}
+
+/**
+ * Replaces (or removes, when passed `undefined`) the model schedule. Every
+ * schedule edit funnels through here so the whole-model history entry
+ * captures model and schedule together.
+ */
+export function replaceSchedule(
+  model: SimulationModel,
+  schedule: SimulationSchedule | undefined,
+): SimulationModel {
+  if (schedule === undefined) {
+    if (model.schedule === undefined) {
+      return model;
+    }
+    const { schedule: _removed, ...rest } = model;
+    return rest;
+  }
+  return { ...model, schedule };
+}
+
+/** Sets or clears one optional numeric schedule field (undefined = omit). */
+export function updateScheduleField(
+  model: SimulationModel,
+  field: "horizonDays" | "warmupDays" | "seed",
+  value: number | undefined,
+): SimulationModel {
+  const schedule = model.schedule ?? createEmptySchedule();
+  if (schedule[field] === value) {
+    return model;
+  }
+  const next: SimulationSchedule = { ...schedule };
+  switch (field) {
+    case "horizonDays":
+      if (value === undefined) delete next.horizonDays;
+      else next.horizonDays = value;
+      break;
+    case "warmupDays":
+      if (value === undefined) delete next.warmupDays;
+      else next.warmupDays = value;
+      break;
+    case "seed":
+      if (value === undefined) delete next.seed;
+      else next.seed = value;
+      break;
+  }
+  return { ...model, schedule: next };
+}
+
+export function setScheduleHorizon(
+  model: SimulationModel,
+  value: number | undefined,
+): SimulationModel {
+  return updateScheduleField(model, "horizonDays", value);
+}
+
+export function setScheduleWarmup(
+  model: SimulationModel,
+  value: number | undefined,
+): SimulationModel {
+  return updateScheduleField(model, "warmupDays", value);
+}
+
+export function setScheduleSeed(
+  model: SimulationModel,
+  value: number | undefined,
+): SimulationModel {
+  return updateScheduleField(model, "seed", value);
+}
+
+/** Deterministic order ids following the existing `order-<n>` pattern. */
+export function createScheduleOrder(
+  orders: readonly ScheduleOrder[],
+  item = "widget",
+): ScheduleOrder {
+  const ids = new Set(orders.map((order) => order.id));
+  let suffix = orders.length + 1;
+  let id = `order-${suffix}`;
+  while (ids.has(id)) {
+    suffix += 1;
+    id = `order-${suffix}`;
+  }
+  return { id, item, quantity: 1, releaseDay: 0 };
+}
+
+export function addScheduleOrder(
+  model: SimulationModel,
+  order: ScheduleOrder,
+): SimulationModel {
+  const schedule = model.schedule ?? createEmptySchedule();
+  return {
+    ...model,
+    schedule: { ...schedule, orders: [...schedule.orders, order] },
+  };
+}
+
+export function updateScheduleOrder(
+  model: SimulationModel,
+  orderId: string,
+  patch: Partial<ScheduleOrder>,
+): SimulationModel {
+  const schedule = model.schedule;
+  if (!schedule?.orders.some((order) => order.id === orderId)) {
+    return model;
+  }
+  return {
+    ...model,
+    schedule: {
+      ...schedule,
+      orders: schedule.orders.map((order) => {
+        if (order.id !== orderId) {
+          return order;
+        }
+        const next: ScheduleOrder = { ...order };
+        if (patch.id !== undefined) next.id = patch.id;
+        if (patch.item !== undefined) next.item = patch.item;
+        if (patch.quantity !== undefined) next.quantity = patch.quantity;
+        if (patch.releaseDay !== undefined) next.releaseDay = patch.releaseDay;
+        if ("dueDay" in patch) {
+          if (patch.dueDay === undefined) delete next.dueDay;
+          else next.dueDay = patch.dueDay;
+        }
+        if ("priority" in patch) {
+          if (patch.priority === undefined) delete next.priority;
+          else next.priority = patch.priority;
+        }
+        return next;
+      }),
+    },
+  };
+}
+
+export function removeScheduleOrder(
+  model: SimulationModel,
+  orderId: string,
+): SimulationModel {
+  const schedule = model.schedule;
+  if (!schedule?.orders.some((order) => order.id === orderId)) {
+    return model;
+  }
+  return {
+    ...model,
+    schedule: {
+      ...schedule,
+      orders: schedule.orders.filter((order) => order.id !== orderId),
+    },
+  };
+}
+
+/**
+ * Adds, replaces (same blockId), or clears (null) one block's working-days
+ * calendar. Block removal is handled by {@link deleteBlock}'s cascade.
+ */
+export function setScheduleCalendar(
+  model: SimulationModel,
+  blockId: string,
+  calendar: ScheduleCalendar | null,
+): SimulationModel {
+  const schedule = model.schedule ?? createEmptySchedule();
+  const others = schedule.calendars.filter(
+    (entry) => entry.blockId !== blockId,
+  );
+  if (calendar === null && others.length === schedule.calendars.length) {
+    return model;
+  }
+  return {
+    ...model,
+    schedule: {
+      ...schedule,
+      calendars: calendar ? [...others, calendar] : others,
+    },
+  };
+}
+
+/**
+ * Distinct item names across every block part, sorted for datalist
+ * autocomplete on order items. Processor parts contribute both their input
+ * and output item.
+ */
+export function collectPartItems(
+  blocks: readonly SimulationBlock[],
+): string[] {
+  const items = new Set<string>();
+  const add = (value: unknown) => {
+    if (typeof value === "string" && value.trim().length > 0) {
+      items.add(value.trim());
+    }
+  };
+  for (const block of blocks) {
+    for (const part of block.config.parts) {
+      switch (part.type) {
+        case "source":
+          add(part.item);
+          break;
+        case "processor":
+          add(part.inputItem);
+          add(part.outputItem);
+          break;
+        case "buffer":
+          add(part.item);
+          break;
+        case "sink":
+          add(part.item);
+          break;
+      }
+    }
+  }
+  return Array.from(items).sort((a, b) => a.localeCompare(b));
 }
 
 /**
@@ -674,6 +1088,12 @@ export function moveBlock(
   return { ...model, blocks };
 }
 
+/**
+ * Deletes a block, its wires, and its working-days calendar in one model
+ * operation. The calendar cascade is the fix for the orphan-calendar bug:
+ * a deleted block can never leave an invisible schedule reference behind
+ * that blocks save/run validation.
+ */
 export function deleteBlock(
   model: SimulationModel,
   blockId: string,
@@ -688,7 +1108,33 @@ export function deleteBlock(
     wires: model.wires.filter(
       (wire) => wire.from !== blockId && wire.to !== blockId,
     ),
+    ...(model.schedule
+      ? {
+          schedule: {
+            ...model.schedule,
+            calendars: model.schedule.calendars.filter(
+              (calendar) => calendar.blockId !== blockId,
+            ),
+          },
+        }
+      : {}),
   };
+}
+
+/**
+ * Clear-grid semantics: blocks, wires, and the schedule (including every
+ * calendar) are removed together. The caller keeps the pre-clear model in
+ * history, so undo restores both blocks and calendars atomically.
+ */
+export function clearGrid(model: SimulationModel): SimulationModel {
+  if (
+    model.blocks.length === 0 &&
+    model.wires.length === 0 &&
+    model.schedule === undefined
+  ) {
+    return model;
+  }
+  return createSimulationModel();
 }
 
 export function restoreBlock(
