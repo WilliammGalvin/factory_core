@@ -21,7 +21,6 @@ import {
   getSnapshotAtDay,
   deleteBlock,
   deleteWire,
-  getPlaybackStartTime,
   parseDesignEnvelope,
   parseScheduleNumberField,
   PLAYBACK_SPEEDS,
@@ -70,7 +69,11 @@ import {
   type EditorStorageAdapter,
 } from "./hooks/use-editor-storage";
 import { usePlaybackTimer } from "./hooks/use-playback-timer";
-import { useRunFlow } from "./hooks/use-run-flow";
+import {
+  matchDiagnosticBlockId,
+  restartPlayback,
+  useRunFlow,
+} from "./hooks/use-run-flow";
 import { useUndo } from "./hooks/use-undo";
 import {
   BlockInspector,
@@ -734,6 +737,9 @@ export function FactorySimulationEditor({
     setRunSource,
     runFeedback,
     setRunFeedback,
+    runPending,
+    cancelRun,
+    handleRerun,
     handleModeChange,
   } = useRunFlow({
     fetchFn,
@@ -1861,6 +1867,22 @@ export function FactorySimulationEditor({
         )}
         </div>
       </div>
+      {saveMessage && (
+        <div
+          role="status"
+          style={{
+            bottom:
+              state === SimulationState.Edit && paletteTab === "schedule"
+                ? "calc(clamp(16rem, 44vh, 24rem) + 1.5rem)"
+                : "9rem",
+          }}
+          className="absolute left-1/2 z-20 w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 rounded-lg border border-neutral-200 bg-white/95 px-3 py-2 text-xs text-neutral-600 shadow-sm"
+        >
+          <p className="max-h-24 overflow-y-auto whitespace-pre-wrap break-words">
+            {saveMessage}
+          </p>
+        </div>
+      )}
       {playbackVisible ? (
         playback ? (
           <SimulationRunBar
@@ -1882,9 +1904,7 @@ export function FactorySimulationEditor({
             }
             onPlaybackRestart={() =>
               setPlayback((current) =>
-                current
-                  ? seekPlayback(current, getPlaybackStartTime(current))
-                  : current,
+                current ? restartPlayback(current) : current,
               )
             }
             onPlaybackSpeedChange={(speed) =>
@@ -1892,23 +1912,77 @@ export function FactorySimulationEditor({
                 current ? setPlaybackSpeed(current, speed) : current,
               )
             }
+            onRerun={handleRerun}
           />
         ) : runFeedback ? (
           <div
             role={runFeedback.status === "error" ? "alert" : "status"}
             aria-live={runFeedback.status === "error" ? "assertive" : "polite"}
-            className={`absolute bottom-4 left-1/2 flex h-28 w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 items-center gap-3 overflow-y-auto rounded-xl border px-4 py-3 text-xs shadow-sm ${
+            className={`absolute bottom-4 left-1/2 flex max-h-72 w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 flex-col gap-2 overflow-y-auto rounded-xl border px-4 py-3 text-xs shadow-sm ${
               runFeedback.status === "error"
                 ? "border-red-200 bg-red-50 text-red-800"
-                : "border-neutral-200 bg-white/95 text-neutral-600"
+                : runFeedback.status === "cancelled"
+                  ? "border-neutral-300 bg-neutral-50 text-neutral-700"
+                  : "border-neutral-200 bg-white/95 text-neutral-600"
             }`}
           >
-            <p className="font-semibold">
-              {runFeedback.status === "error" ? "Run failed" : "Running simulation"}
-            </p>
+            <div className="flex items-center justify-between gap-3">
+              <p className="font-semibold">
+                {runFeedback.status === "error"
+                  ? "Run failed"
+                  : runFeedback.status === "cancelled"
+                    ? "Run cancelled"
+                    : "Running simulation"}
+              </p>
+              {runPending && (
+                <button
+                  type="button"
+                  onClick={cancelRun}
+                  className="shrink-0 rounded-md border border-current/30 px-2 py-1 text-[11px] font-medium hover:bg-white/60"
+                >
+                  Cancel run
+                </button>
+              )}
+            </div>
             <p className="whitespace-pre-wrap break-words">
               {runFeedback.message}
             </p>
+            {runFeedback.guidance && (
+              <p className="whitespace-pre-wrap break-words font-medium">
+                {runFeedback.guidance}
+              </p>
+            )}
+            {runFeedback.errors && runFeedback.errors.length > 0 && (
+              <ul className="list-disc space-y-1 pl-5">
+                {runFeedback.errors.map((entry, index) => {
+                  const blockId = matchDiagnosticBlockId(
+                    entry,
+                    model.blocks,
+                  );
+                  return (
+                    <li key={`${index}-${entry.message}`} className="break-words">
+                      {blockId ? (
+                        <button
+                          type="button"
+                          onClick={() => handleSelectBlock(blockId)}
+                          title="Select this block"
+                          className="text-left underline decoration-dotted underline-offset-2 hover:no-underline"
+                        >
+                          {entry.message}
+                        </button>
+                      ) : (
+                        entry.message
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {runFeedback.details && (
+              <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md border border-current/20 bg-white/70 p-2 font-mono text-[11px]">
+                {runFeedback.details}
+              </pre>
+            )}
           </div>
         ) : (
           <div className="absolute bottom-4 left-1/2 flex h-28 w-[min(1104px,calc(100%-2rem))] -translate-x-1/2 items-center justify-center gap-2 rounded-xl border border-dashed border-neutral-300 bg-white px-4 text-center shadow-sm">
@@ -1967,11 +2041,6 @@ export function FactorySimulationEditor({
             </button>
           </div>
           <div className="flex min-w-0 items-center gap-2">
-            {saveMessage && (
-              <span role="status" className="min-w-0 max-w-40 truncate text-xs text-neutral-500">
-                {saveMessage}
-              </span>
-            )}
             {paletteTab !== "schedule" && (
               <button
                 type="button"
@@ -2590,6 +2659,7 @@ export function FactorySimulationEditor({
       )}
       <SimulationModeControl
         state={state}
+        busy={runPending}
         toolbar={
           <>
             {state === SimulationState.Edit && (
@@ -2728,7 +2798,7 @@ export function FactorySimulationEditor({
         }
         onStateChange={handleModeChange}
       />
-      {loadingMessage && (
+      {loadingMessage && !runPending && (
         <div
           role="status"
           aria-live="polite"

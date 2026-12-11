@@ -1,9 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { SimulationBlock } from "@orbit/sim-view";
+import { SimulationState, type SimulationBlock } from "@orbit/sim-view";
 import { FactorySimulationEditor } from "../src/simulation/factory-simulation-editor";
 import { BlockInspector } from "../src/simulation/block-inspector";
 import { ConnectionInspector } from "../src/simulation/connection-inspector";
+import { SimulationModeControl } from "../src/simulation/simulation-mode-control";
 import { TooltipProvider } from "../src/ui/tooltip";
 
 const storage = {
@@ -84,6 +85,22 @@ describe("working-days editor copy", () => {
     expect(html).toContain("Working days are invalid");
     expect(html).toContain("Fix these values before saving or running");
     expect(html).not.toContain("fixed in Settings");
+  });
+});
+
+describe("SimulationModeControl mid-flight safety", () => {
+  it("disables every mode button while a run is in flight", () => {
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <SimulationModeControl
+          state={SimulationState.Running}
+          busy
+          onStateChange={() => {}}
+        />
+      </TooltipProvider>,
+    );
+    expect(html).toContain('aria-disabled="true"');
+    expect(html.match(/disabled=""/g)?.length).toBe(3);
   });
 });
 

@@ -27,17 +27,29 @@ const MODES = [
 export interface SimulationModeControlProps {
   state: SimulationState;
   toolbar?: ReactNode;
+  /**
+   * A verify/run request is in flight: mode buttons are disabled so
+   * results cannot land on the view the user just switched to (U7/R19).
+   */
+  busy?: boolean;
   onStateChange(state: SimulationState): void;
 }
 
 export interface RunFeedback {
-  status: "submitting" | "completed" | "error";
+  status: "submitting" | "completed" | "error" | "cancelled";
   message: string;
+  /** Secondary line, e.g. the 413 budget guidance. */
+  guidance?: string;
+  /** Full untruncated simulator text (500 responses). */
+  details?: string;
+  /** Structured verification diagnostics (422 responses). */
+  errors?: Array<{ message: string; blockId?: string }>;
 }
 
 export function SimulationModeControl({
   state,
   toolbar,
+  busy = false,
   onStateChange,
 }: SimulationModeControlProps) {
   return (
@@ -57,8 +69,10 @@ export function SimulationModeControl({
                   <button
                     type="button"
                     aria-pressed={selected}
+                    aria-disabled={busy || undefined}
+                    disabled={busy}
                     onClick={() => onStateChange(mode)}
-                    className={`flex h-9 items-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+                    className={`flex h-9 items-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:cursor-not-allowed disabled:opacity-50 ${
                       selected
                         ? "bg-indigo-600 text-white"
                         : "text-neutral-600 hover:bg-neutral-100"

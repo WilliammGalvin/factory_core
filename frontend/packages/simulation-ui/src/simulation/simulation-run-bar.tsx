@@ -9,6 +9,7 @@ import {
   List,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   TrendingUp,
   X,
@@ -65,6 +66,33 @@ export interface SimulationRunBarProps {
   onPlaybackSeek(time: number): void;
   onPlaybackRestart(): void;
   onPlaybackSpeedChange(speed: number): void;
+  /** U7: bypass the replay cache and execute the design again. */
+  onRerun?(): void;
+}
+
+/** R12: playback speed is expressed in simulated days per second. */
+export function formatSpeedLabel(speed: number): string {
+  return `${speed} day/s`;
+}
+
+/**
+ * R12: one denominator for the slider max and the "Day N / M" label —
+ * the last snapshot day when the stream has snapshots, otherwise the
+ * last event time (demo streams).
+ */
+export function getPlaybackDayBounds(playback: SimulationPlaybackState): {
+  start: number;
+  end: number;
+  maxDay: number;
+} {
+  const dayIndex = buildDayIndex(playback.events);
+  const lastSnapshotDay = dayIndex.days[dayIndex.days.length - 1];
+  const end = getPlaybackEndTime(playback);
+  return {
+    start: getPlaybackStartTime(playback),
+    end,
+    maxDay: lastSnapshotDay ?? end,
+  };
 }
 
 export function SimulationRunBar({
@@ -76,6 +104,7 @@ export function SimulationRunBar({
   onPlaybackSeek,
   onPlaybackRestart,
   onPlaybackSpeedChange,
+  onRerun,
 }: SimulationRunBarProps) {
   const [eventView, setEventView] = useState<"formatted" | "raw">("formatted");
   const [eventsOpen, setEventsOpen] = useState(false);
@@ -93,9 +122,7 @@ export function SimulationRunBar({
   const currentSnapshotDay = hasSnapshots
     ? resolveSnapshotDay(dayIndex, playback.currentTime)
     : undefined;
-  const maxDay = hasSnapshots
-    ? snapshotDays[snapshotDays.length - 1]
-    : playbackEnd;
+  const maxDay = getPlaybackDayBounds(playback).maxDay;
   const currentDayLabel = currentSnapshotDay ?? Math.floor(playback.currentTime);
   const previousDay = hasSnapshots
     ? [...snapshotDays]
@@ -157,6 +184,17 @@ export function SimulationRunBar({
               <RotateCcw aria-hidden="true" size={14} />
               Restart
             </button>
+            {onRerun && (
+              <button
+                type="button"
+                onClick={onRerun}
+                title="Re-run the simulation, bypassing the cached result"
+                className="inline-flex h-8 items-center gap-1 rounded-md border border-[var(--sim-panel-border)] px-2"
+              >
+                <RefreshCw aria-hidden="true" size={14} />
+                Re-run
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
@@ -211,7 +249,7 @@ export function SimulationRunBar({
               >
                 {PLAYBACK_SPEEDS.map((speed) => (
                   <option key={speed} value={speed}>
-                    {speed}x
+                    {formatSpeedLabel(speed)}
                   </option>
                 ))}
               </select>
@@ -225,11 +263,11 @@ export function SimulationRunBar({
               type="range"
               aria-label="Seek simulation time"
               min={playbackStart}
-              max={playbackEnd}
+              max={maxDay}
               step="1"
               value={playback.currentTime}
               disabled={
-                playback.events.length === 0 || playbackStart === playbackEnd
+                playback.events.length === 0 || playbackStart === maxDay
               }
               onChange={(event) =>
                 onPlaybackSeek(Number(event.currentTarget.value))
