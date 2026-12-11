@@ -6,16 +6,23 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { SimulationBlock } from "@orbit/sim-view";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 
 export interface ConnectionInspectorProps {
   fromBlock: SimulationBlock;
   toBlock: SimulationBlock;
+  blocks: SimulationBlock[];
   delayTicks: number;
   editable: boolean;
   onDelayChange(delayTicks: number): void;
+  /**
+   * Rewires one endpoint through the sim-view wire-endpoint operation.
+   * Returns null on success or a visible rejection reason (unknown block,
+   * self-link, duplicate pair); the editor records history for successes.
+   */
+  onEndpointChange(endpoints: { from?: string; to?: string }): string | null;
   onClose(): void;
   onDelete(): void;
   onReverse(): void;
@@ -25,15 +32,24 @@ export interface ConnectionInspectorProps {
 export function ConnectionInspector({
   fromBlock,
   toBlock,
+  blocks,
   delayTicks,
   editable,
   onDelayChange,
+  onEndpointChange,
   onClose,
   onDelete,
   onReverse,
   onSelectBlock,
 }: ConnectionInspectorProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [endpointError, setEndpointError] = useState<string | null>(null);
+
+  // A successful rewire or an undo changes the endpoint props; drop the
+  // previous rejection message so it cannot look like the new pair failed.
+  useEffect(() => {
+    setEndpointError(null);
+  }, [fromBlock.id, toBlock.id]);
 
   return (
     <aside
@@ -109,6 +125,58 @@ export function ConnectionInspector({
               </p>
             </div>
           </div>
+          {editable && (
+            <div className="mt-3 grid gap-2">
+              <label className="block text-xs font-medium text-[var(--sim-text-secondary)]">
+                From block
+                <select
+                  aria-label="Connection source block"
+                  value={fromBlock.id}
+                  onChange={(event) => {
+                    const next = event.currentTarget.value;
+                    if (next !== fromBlock.id) {
+                      setEndpointError(onEndpointChange({ from: next }));
+                    }
+                  }}
+                  className="mt-1 block h-9 w-full rounded-md border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-2 text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)]"
+                >
+                  {blocks.map((block) => (
+                    <option key={block.id} value={block.id}>
+                      {block.config.name} ({block.id})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block text-xs font-medium text-[var(--sim-text-secondary)]">
+                To block
+                <select
+                  aria-label="Connection target block"
+                  value={toBlock.id}
+                  onChange={(event) => {
+                    const next = event.currentTarget.value;
+                    if (next !== toBlock.id) {
+                      setEndpointError(onEndpointChange({ to: next }));
+                    }
+                  }}
+                  className="mt-1 block h-9 w-full rounded-md border border-[var(--sim-panel-border)] bg-[var(--sim-panel-bg)] px-2 text-sm font-normal text-[var(--sim-text-primary)] outline-none focus:border-[var(--sim-accent)] focus:ring-2 focus:ring-[var(--sim-accent-ring)]"
+                >
+                  {blocks.map((block) => (
+                    <option key={block.id} value={block.id}>
+                      {block.config.name} ({block.id})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {endpointError && (
+                <p
+                  role="alert"
+                  className="text-xs text-[var(--sim-status-error-text)]"
+                >
+                  {endpointError}
+                </p>
+              )}
+            </div>
+          )}
           {editable ? (
           <label className="mt-4 block text-xs font-medium text-neutral-700">
             Transport delay (ticks)
