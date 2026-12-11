@@ -30,12 +30,12 @@ core/build/bench/factory_bench testdata/schematics/valid-full.json  # 365-day be
 
 ## Contracts and gotchas
 
-- The schematic contract is duplicated in `backend/openapi.yaml` (public spec), `backend/main.go` (strict pre-CLI validator), `frontend/packages/sim-view/src/schematic.ts`, and the C++ model/parser. Update all of them together. Go rejects unknown fields and enforces exact key sets before invoking the CLI.
+- The schematic contract is duplicated in `backend/openapi.yaml` (public spec), `backend/internal/simdomain` (strict pre-CLI validator), `frontend/packages/sim-view/src/schematic.ts`, and the C++ model/parser. Update all of them together. Go rejects unknown fields and enforces exact key sets before invoking the CLI.
 - Schema is fixed: `schemaVersion` `"1.0"`, grid `128x128` zero-based, part types `source`/`processor`/`buffer`/`sink`. A missing `delayTicks` defaults to 1 tick in both Go and C++.
 - CLI exit codes: `0` success, `1` verification diagnostics (API maps to 422), `2` malformed schematic or usage error. Run mode streams real simulation events; the Go API only synthesizes a deterministic demo event cycle (marked `source: demo`, vs `source: simulator` for CLI output) when the CLI emits nothing at all.
 - Simulation time is in days. A run request may carry a `scenario` (`horizonDays`, `warmupDays`, `seed`, `orders`, `calendars`; defaults 365/0/1/[]/[]) forwarded to the CLI as a `{"schematic": ..., "scenario": ...}` envelope; bare schematics get the CLI defaults. The CLI emits one `day_snapshot` event per simulated day (envelope `time` = day). Snapshot jobs created by a source carry `order: "push-<item>"`; `next_step` is the routed processor step id when determinable, else `""`.
 - Run output has a 16 MiB budget: the Go API rejects runs whose pre-flight size estimate (or actual CLI output) exceeds it with `413` (the 1 MiB request-body limit is also `413`).
-- Run streams are NDJSON with exact event envelopes (`seq,time,type,payload`), strictly increasing `seq`, non-decreasing `time`, and exact payload keys per type. See `eventPayloadKeys` in `backend/main.go` and `openapi.yaml`.
+- Run streams are NDJSON with exact event envelopes (`seq,time,type,payload`), strictly increasing `seq`, non-decreasing `time`, and exact payload keys per type. See `eventPayloadKeys` in `backend/internal/simdomain/events.go` and `openapi.yaml`.
 - CORS rejects any request carrying an `Origin` header unless it exactly equals `FACTORY_ALLOWED_ORIGIN`; unset also rejects. Keep `localhost` vs `127.0.0.1` consistent with `NEXT_PUBLIC_FACTORY_GO_API_URL`.
 - `FACTORY_SIMULATOR_CLI` must be the absolute path to `core/build/cli/factory_cli`; the API returns 503 if it is unset.
 - Designs and settings persist in browser localStorage only; the backend has no database.
