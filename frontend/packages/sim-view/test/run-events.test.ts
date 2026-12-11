@@ -119,28 +119,70 @@ describe("simulation event contract", () => {
       payload: { order: "order-2" },
     };
 
-    expect(parseSimulationRunResult({ status: "completed", events: [first] }))
-      .toEqual({ status: "completed", events: [first] });
-    expect(parseSimulationRunResult({ status: "completed", events: [] }).events)
-      .toEqual([]);
+    expect(
+      parseSimulationRunResult({
+        status: "completed",
+        source: "simulator",
+        events: [first],
+      }),
+    ).toEqual({ status: "completed", source: "simulator", events: [first] });
+    expect(
+      parseSimulationRunResult({
+        status: "completed",
+        source: "demo",
+        events: [],
+      }).events,
+    ).toEqual([]);
+    expect(
+      parseSimulationRunResult({
+        status: "completed",
+        source: "demo",
+        events: [first],
+      }).source,
+    ).toBe("demo");
     expect(() =>
-      parseSimulationRunResult({ status: "failed", events: [] }),
+      parseSimulationRunResult({
+        status: "failed",
+        source: "simulator",
+        events: [],
+      }),
     ).toThrow("invalid response");
     expect(() =>
       parseSimulationRunResult({
         status: "completed",
+        source: "simulator",
         events: [second, first],
       }),
     ).toThrow("ordered by sequence");
     expect(() =>
       parseSimulationRunResult({
         status: "completed",
+        source: "demo",
         events: [
           { ...first, seq: 1, time: 20 },
           { ...second, seq: 2, time: 10 },
         ],
       }),
     ).toThrow("ordered by time");
+  });
+
+  it("rejects unknown or missing run provenance", () => {
+    for (const source of ["cached", "sample", "", 42, null, undefined]) {
+      expect(() =>
+        parseSimulationRunResult({ status: "completed", source, events: [] }),
+      ).toThrow("invalid response");
+    }
+    expect(() =>
+      parseSimulationRunResult({ status: "completed", events: [] }),
+    ).toThrow("invalid response");
+    expect(() =>
+      parseSimulationRunResult({
+        status: "completed",
+        source: "simulator",
+        events: [],
+        extra: true,
+      }),
+    ).toThrow("invalid response");
   });
 
   it("advances playback by simulation time and stops at the last event", () => {

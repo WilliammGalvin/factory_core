@@ -50,8 +50,11 @@ export type SimulationEvent =
       { buffer: string; item: string; shortfall: number }
     >;
 
+export type SimulationRunSource = "simulator" | "demo";
+
 export interface SimulationRunResult {
   status: "completed";
+  source: SimulationRunSource;
   events: SimulationEvent[];
 }
 
@@ -154,8 +157,9 @@ export function parseSimulationRunResult(
 ): SimulationRunResult {
   if (
     !isRecord(value) ||
-    !hasExactKeys(value, ["status", "events"]) ||
+    !hasExactKeys(value, ["status", "source", "events"]) ||
     value.status !== "completed" ||
+    (value.source !== "simulator" && value.source !== "demo") ||
     !Array.isArray(value.events) ||
     !value.events.every(isSimulationEvent)
   ) {
@@ -166,6 +170,7 @@ export function parseSimulationRunResult(
 
   return {
     status: "completed",
+    source: value.source,
     events: [...value.events],
   };
 }
