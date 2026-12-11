@@ -10,7 +10,9 @@ import {
   createPlaybackState,
   createSimulationModel,
   createSchematic,
+  deriveDailyStateForBlock,
   getBlockType,
+  getSnapshotAtDay,
   deleteBlock,
   deleteWire,
   getPlaybackStartTime,
@@ -216,6 +218,14 @@ export function FactorySimulationEditor({
     movingBlockId || hoveredBlockId
       ? undefined
       : model.wires.find((wire) => wire.id === selectedWireId);
+  const playbackSnapshot =
+    state === SimulationState.Running && playback
+      ? getSnapshotAtDay(playback.events, playback.currentTime)
+      : undefined;
+  const inspectedDailyState =
+    inspectedBlock && playbackSnapshot
+      ? deriveDailyStateForBlock(playbackSnapshot, inspectedBlock)
+      : null;
 
   useEffect(() => {
     try {
@@ -1211,6 +1221,7 @@ export function FactorySimulationEditor({
             blockNumber={inspectedBlock ? inspectedBlockIndex + 1 : null}
             totalBlocks={model.blocks.length}
             connectedConnections={connectedConnections}
+            dailyState={inspectedDailyState}
             editable={state === SimulationState.Edit}
             moveMode={Boolean(
               inspectedBlock && movingBlockId === inspectedBlock.id,

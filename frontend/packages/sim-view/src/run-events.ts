@@ -48,9 +48,38 @@ export type SimulationEvent =
   | EventEnvelope<
       "stock_out",
       { buffer: string; item: string; shortfall: number }
-    >;
+    >
+  | EventEnvelope<"day_snapshot", DaySnapshotPayload>;
 
 export type SimulationRunSource = "simulator" | "demo";
+
+export type DaySnapshotStatus = "idle" | "busy" | "down" | "off_shift";
+
+export interface DaySnapshotBuffer {
+  buffer: string;
+  item: string;
+  quantity: number;
+}
+
+export interface DaySnapshotResource {
+  resource: string;
+  status: DaySnapshotStatus;
+  current_job: string | null;
+}
+
+export interface DaySnapshotJob {
+  job: string;
+  order: string;
+  next_step: string;
+  location: string;
+  quantity: number;
+}
+
+export interface DaySnapshotPayload {
+  buffers: DaySnapshotBuffer[];
+  resources: DaySnapshotResource[];
+  jobs: DaySnapshotJob[];
+}
 
 export interface SimulationRunResult {
   status: "completed";
@@ -68,7 +97,7 @@ export interface SimulationPlaybackState {
 
 export const PLAYBACK_SPEEDS = [0.25, 0.5, 1, 2, 4] as const;
 export const DEFAULT_PLAYBACK_SPEED = 1;
-export const PLAYBACK_TICKS_PER_SECOND = 10;
+export const PLAYBACK_TICKS_PER_SECOND = 1;
 
 const EVENT_PAYLOAD_KEYS = {
   order_released: ["order", "product", "quantity"],
@@ -84,7 +113,74 @@ const EVENT_PAYLOAD_KEYS = {
   resource_shift: ["resource", "on_shift"],
   stock_changed: ["buffer", "item", "delta", "level"],
   stock_out: ["buffer", "item", "shortfall"],
+  day_snapshot: ["buffers", "resources", "jobs"],
 } as const;
+
+const DAY_SNAPSHOT_STATUSES: readonly string[] = [
+  "idle",
+  "busy",
+  "down",
+  "off_shift",
+];
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return isInteger(value) && value >= 0;
+}
+
+function isValidDaySnapshotPayload(value: Record<string, unknown>): boolean {
+  const { buffers, resources, jobs } = value;
+  if (!Array.isArray(buffers) || !Array.isArray(resources) || !Array.isArray(jobs)) {
+    return false;
+  }
+
+  for (const entry of buffers) {
+    if (
+      !isRecord(entry) ||
+      !hasExactKeys(entry, ["buffer", "item", "quantity"]) ||
+      !isString(entry.buffer) ||
+      !isString(entry.item) ||
+      !isNonNegativeInteger(entry.quantity)
+    ) {
+      return false;
+    }
+  }
+
+  for (const entry of resources) {
+    if (
+      !isRecord(entry) ||
+      !hasExactKeys(entry, ["resource", "status", "current_job"]) ||
+      !isString(entry.resource) ||
+      typeof entry.status !== "string" ||
+      !DAY_SNAPSHOT_STATUSES.includes(entry.status) ||
+      !(
+        entry.current_job === null ||
+        (typeof entry.current_job === "string" && entry.current_job.length > 0)
+      ) ||
+      // Wire invariant: a busy resource carries its current job; every
+      // other status carries null.
+      (entry.status === "busy") !== (entry.current_job !== null)
+    ) {
+      return false;
+    }
+  }
+
+  for (const entry of jobs) {
+    if (
+      !isRecord(entry) ||
+      !hasExactKeys(entry, ["job", "order", "next_step", "location", "quantity"]) ||
+      !isString(entry.job) ||
+      // order/next_step may be empty (push-source jobs); any string is accepted.
+      typeof entry.order !== "string" ||
+      typeof entry.next_step !== "string" ||
+      !isString(entry.location) ||
+      !isNonNegativeInteger(entry.quantity)
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -119,6 +215,10 @@ function isValidPayload(type: string, value: unknown): boolean {
   const keys = EVENT_PAYLOAD_KEYS[type as keyof typeof EVENT_PAYLOAD_KEYS];
   if (!hasExactKeys(value, keys)) {
     return false;
+  }
+
+  if (type === "day_snapshot") {
+    return isValidDaySnapshotPayload(value);
   }
 
   return keys.every((key) => {

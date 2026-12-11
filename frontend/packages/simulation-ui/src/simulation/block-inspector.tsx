@@ -10,7 +10,9 @@ import {
   X,
 } from "lucide-react";
 import type {
+  BlockDailyState,
   BlockType,
+  FactoryPart,
   FactoryPartType,
   SimulationBlock,
   SimulationBlockConfig,
@@ -31,6 +33,11 @@ export interface BlockInspectorProps {
   blockNumber: number | null;
   totalBlocks: number;
   connectedConnections: InspectedConnection[];
+  /**
+   * Daily snapshot state for the inspected block at the current playback
+   * day. Absent/null (demo streams, edit mode) shows static stats only.
+   */
+  dailyState?: BlockDailyState | null;
   editable: boolean;
   moveMode: boolean;
   onChange?(updates: Partial<SimulationBlockConfig>): void;
@@ -58,6 +65,7 @@ export function BlockInspector({
   blockNumber,
   totalBlocks,
   connectedConnections,
+  dailyState,
   editable,
   moveMode,
   onChange,
@@ -167,6 +175,70 @@ export function BlockInspector({
                   </dd>
                 </div>
               </dl>
+              {dailyState &&
+                (dailyState.buffers.length > 0 ||
+                  dailyState.resources.length > 0 ||
+                  dailyState.jobs.length > 0) && (
+                  <div
+                    aria-label="Daily state"
+                    className="mt-3 rounded-lg bg-neutral-50 p-3"
+                  >
+                    <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-neutral-500">
+                      Day state
+                    </h4>
+                    <dl className="space-y-2 text-xs">
+                      {dailyState.buffers.map((buffer) => {
+                        const bufferPart = block.config.parts.find(
+                          (
+                            part,
+                          ): part is Extract<FactoryPart, { type: "buffer" }> =>
+                            part.type === "buffer",
+                        );
+                        return (
+                          <div
+                            key={`${buffer.buffer}|${buffer.item}`}
+                            className="flex items-center justify-between gap-2"
+                          >
+                            <dt className="min-w-0 truncate text-neutral-500">
+                              {buffer.buffer}: {buffer.item}
+                            </dt>
+                            <dd className="shrink-0 font-mono text-sm text-neutral-900">
+                              {buffer.quantity}
+                              {bufferPart
+                                ? ` / ${bufferPart.capacity}`
+                                : ""}
+                            </dd>
+                          </div>
+                        );
+                      })}
+                      {dailyState.resource && (
+                        <div className="flex items-center justify-between gap-2">
+                          <dt className="truncate text-neutral-500">
+                            Resource status
+                          </dt>
+                          <dd className="shrink-0 font-mono text-sm capitalize text-neutral-900">
+                            {dailyState.resource.status.replace(/_/g, " ")}
+                          </dd>
+                        </div>
+                      )}
+                      {(dailyState.resource || dailyState.jobs.length > 0) && (
+                        <div className="flex items-center justify-between gap-2">
+                          <dt className="truncate text-neutral-500">
+                            Current job
+                          </dt>
+                          <dd className="min-w-0 truncate font-mono text-sm text-neutral-900">
+                            {dailyState.currentJob ??
+                              (dailyState.jobs.length > 0
+                                ? dailyState.jobs
+                                    .map((job) => job.job)
+                                    .join(", ")
+                                : "—")}
+                          </dd>
+                        </div>
+                      )}
+                    </dl>
+                  </div>
+                )}
               {connectedConnections.length > 0 && (
                 <ul
                   aria-label="Connected blocks and connections"

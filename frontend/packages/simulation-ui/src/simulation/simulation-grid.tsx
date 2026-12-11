@@ -8,9 +8,12 @@ import {
 } from "react";
 import {
   BLOCK_TYPE_COLORS,
+  buildDayIndex,
   createGrid,
+  deriveDayGridState,
   getBlockType,
   getGridPosition,
+  getSnapshotAtDay,
   positionToPoint,
   SimulationState,
   type GridPosition,
@@ -171,10 +174,30 @@ export function SimulationGrid({
     model.blocks.find(
       (block) => block.id === reference || block.config.name === reference,
     );
+  // Snapshot path: when the stream carries day_snapshots, state comes from
+  // the snapshot at the current day instead of replaying events. Streams
+  // without snapshots (demo) keep the legacy replay-from-scratch below.
+  const dayIndex = buildDayIndex(playbackEvents);
+  const hasDaySnapshots = dayIndex.days.length > 0;
+  const daySnapshot = hasDaySnapshots
+    ? getSnapshotAtDay(dayIndex, playbackTime)
+    : undefined;
+  const snapshotGridState = hasDaySnapshots
+    ? deriveDayGridState(daySnapshot, model.blocks)
+    : null;
+  if (snapshotGridState) {
+    for (const [blockId, machineState] of snapshotGridState.machineStates) {
+      machineStates.set(blockId, machineState);
+    }
+  }
+
   let workpiece: Workpiece | null = null;
   let activeOrder: string | null = null;
 
   for (const event of playbackEvents) {
+    if (snapshotGridState) {
+      break;
+    }
     if (event.time > playbackTime) {
       break;
     }
@@ -756,6 +779,10 @@ export function SimulationGrid({
         const selected =
           block.id === activeBlockId || block.id === pendingSourceId;
         const machineState = machineStates.get(block.id) ?? "idle";
+        const snapshotBuffers =
+          snapshotGridState?.buffersByBlock.get(block.id) ?? [];
+        const snapshotJobs =
+          snapshotGridState?.jobsByBlock.get(block.id) ?? [];
         const stateColor = {
           idle: "bg-white text-neutral-800",
           working: "bg-amber-300 text-amber-950",
@@ -838,6 +865,21 @@ export function SimulationGrid({
               <p className="text-neutral-300">
                 Grid position {block.column + 1}, {block.row + 1}
               </p>
+              {snapshotBuffers.map((buffer) => (
+                <p
+                  key={`${buffer.buffer}|${buffer.item}`}
+                  className="text-neutral-300"
+                >
+                  {buffer.buffer}: {buffer.item} × {buffer.quantity}
+                </p>
+              ))}
+              {snapshotJobs.length > 0 && (
+                <p className="text-neutral-300">
+                  {snapshotJobs.length}{" "}
+                  {snapshotJobs.length === 1 ? "job" : "jobs"} here:{" "}
+                  {snapshotJobs.map((job) => job.job).join(", ")}
+                </p>
+              )}
               {interactive && (
                 <p className="mt-1 border-t border-neutral-700 pt-1 text-neutral-300">
                   Left-click to inspect · right-click to connect
@@ -848,7 +890,7 @@ export function SimulationGrid({
           </Fragment>
         );
       })}
-      {workpiecePosition && workpiece && (
+      {!snapshotGridState && workpiecePosition && workpiece && (
         <div
           aria-label={`Workpiece ${workpiece.job}${activeOrder ? ` for order ${activeOrder}` : ""}`}
           data-simulation-workpiece
@@ -861,6 +903,53 @@ export function SimulationGrid({
           W
         </div>
       )}
+      {snapshotGridState?.markers.flatMap((marker, markerIndex) => {
+        if (!marker.blockId) {
+          return [];
+        }
+        const block = model.blocks.find(
+          (candidate) => candidate.id === marker.blockId,
+        );
+        if (!block) {
+          return [];
+        }
+        const point = positionToPoint(block, GRID);
+        const jobsAtBlock =
+          snapshotGridState.jobsByBlock.get(block.id) ?? [];
+        const indexAtBlock = Math.max(0, jobsAtBlock.indexOf(marker.job));
+        const offsets = [
+          [0, 0],
+          [10, -8],
+          [-10, 8],
+          [10, 8],
+          [-10, -8],
+        ] as const;
+        const [offsetX, offsetY] =
+          offsets[indexAtBlock % offsets.length] ?? offsets[0];
+        return [
+          <div
+            key={`${marker.job.job}|${marker.location}|${markerIndex}`}
+            aria-label={`Job ${marker.job.job} at ${block.config.name}${
+              jobsAtBlock.length > 1
+                ? ` (${jobsAtBlock.length} jobs at this block)`
+                : ""
+            }`}
+            data-simulation-job-marker
+            className="pointer-events-none absolute z-20 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-indigo-600 text-[9px] font-bold text-white shadow-lg"
+            style={{
+              left: `${400 + point.x + offsetX}px`,
+              top: `${300 + point.y + offsetY}px`,
+            }}
+          >
+            W
+            {jobsAtBlock.length > 1 && (
+              <span className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full border border-white bg-amber-500 px-0.5 text-[9px] font-bold text-white">
+                {jobsAtBlock.length}
+              </span>
+            )}
+          </div>,
+        ];
+      })}
       </div>
 
       <div

@@ -189,6 +189,48 @@ describe("formatEvent", () => {
     });
   });
 
+  it("formats day snapshots with buffer/resource/job counts", () => {
+    expect(
+      formatEvent({
+        seq: 9,
+        time: 12,
+        type: "day_snapshot",
+        payload: {
+          buffers: [
+            { buffer: "b1", item: "plate", quantity: 3 },
+            { buffer: "b2", item: "bolt", quantity: 1 },
+            { buffer: "b3", item: "plate", quantity: 0 },
+          ],
+          resources: [
+            { resource: "r1", status: "busy", current_job: "job-1" },
+            { resource: "r2", status: "idle", current_job: null },
+          ],
+          jobs: [
+            {
+              job: "job-1",
+              order: "o1",
+              next_step: "s1",
+              location: "b1",
+              quantity: 1,
+            },
+          ],
+        },
+      }),
+    ).toEqual({
+      title: "Day snapshot",
+      summary: "Day 12 snapshot — 3 buffers, 2 resources, 1 job",
+      tone: "neutral",
+    });
+    expect(
+      formatEvent({
+        seq: 10,
+        time: 1,
+        type: "day_snapshot",
+        payload: { buffers: [], resources: [], jobs: [] },
+      }).summary,
+    ).toBe("Day 1 snapshot — 0 buffers, 0 resources, 0 jobs");
+  });
+
   it("covers every event type with a tone class", () => {
     const types: SimulationEvent["type"][] = [
       "order_released",
@@ -204,10 +246,11 @@ describe("formatEvent", () => {
       "resource_shift",
       "stock_changed",
       "stock_out",
+      "day_snapshot",
     ];
     expect(Object.keys(EVENT_TONE_CLASSES).sort()).toEqual(
       ["neutral", "info", "good", "warn", "bad"].sort(),
     );
-    expect(types.length).toBe(13);
+    expect(types.length).toBe(14);
   });
 });
